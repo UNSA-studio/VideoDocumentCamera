@@ -31,6 +31,19 @@ public interface ICameraService : IDisposable
     Task<bool> StartAsync(CameraDevice device, CancellationToken cancellationToken = default);
     Task StopAsync(CancellationToken cancellationToken = default);
     SoftwareBitmap? GrabStill(); // Caller owns and disposes the snapshot.
+
+    /// <summary>
+    /// 在后台线程取一张当前帧的独立副本（调用方负责 Dispose）。
+    ///
+    /// <para>
+    /// 与 <see cref="GrabStill"/> 的区别：整图内存拷贝发生在哪个线程。
+    /// 1080p 一帧 8MB，UI 线程上拷贝一次 2~4ms，每帧都拷就会让界面发涩。
+    /// 相机节拍与预览显示走这个版本，把拷贝摊到线程池上。
+    /// </para>
+    /// </summary>
+    Task<SoftwareBitmap?> GrabStillAsync();
+
+    /// <summary>取当前帧的 BGRA8 原始字节（给录像用）。</summary>
     byte[]? GrabFrameBytes();
 }
 

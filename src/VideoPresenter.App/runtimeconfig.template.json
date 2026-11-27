@@ -1,0 +1,11 @@
+{
+  "configProperties": {
+    "System.GC.Concurrent": true,
+    "System.GC.RetainVM": true,
+    "System.GC.ConserveMemory": false,
+    "System.Runtime.TieredPGO": true,
+    "System.Runtime.TieredCompilation.QuickJit": true,
+    "System.Runtime.TieredCompilation.QuickJitForLoops": true,
+    "System.Threading.ThreadPool.MinThreads": 4
+  }
+}

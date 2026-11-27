@@ -405,6 +405,24 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(BootInfoText));
     }
 
+    /// <summary>
+    /// 启动扫描：把设备枚举从"首帧之前"挪到"首帧之后的低优先级任务"。
+    ///
+    /// <para>
+    /// 与 <see cref="Initialize"/> 的区别是它先让出一次 UI 回合再开始枚举，
+    /// 保证窗口先真正刷新出来。调用方用 <c>_ = Vm.BeginStartupScanAsync()</c>
+    /// 即可，不 await —— 启动路径不该等它。
+    /// </para>
+    /// </summary>
+    public async Task BeginStartupScanAsync()
+    {
+        // 让出一帧，保证 Splash 已经消失、界面已经画出来
+        await Task.Yield();
+
+        OnPropertyChanged(nameof(BootInfoText));
+        await ObserveAsync(RefreshDevicesAsync, "启动扫描设备");
+    }
+
     /// <summary>由 View 在每帧到达时调用（已在 UI 线程）。</summary>
     public void UpdateFrameInfo(int width, int height)
     {

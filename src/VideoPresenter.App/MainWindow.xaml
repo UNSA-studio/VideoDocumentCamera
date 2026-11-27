@@ -314,6 +314,42 @@
                             <TextBlock Text="旋转" FontSize="11" HorizontalAlignment="Center"/>
                         </StackPanel>
                     </Button>
+                    <Button Click="Mirror_Click"
+                            Background="Transparent" BorderThickness="0"
+                            Width="64" Height="58" Padding="0" CornerRadius="4"
+                            ToolTipService.ToolTip="镜像翻转（左右 / 上下 / 关）">
+                        <StackPanel Spacing="4">
+                            <FontIcon x:Name="MirrorIcon" Glyph="&#xE8AB;" FontSize="18"/>
+                            <TextBlock x:Name="MirrorLabel" Text="镜像" FontSize="11" HorizontalAlignment="Center"/>
+                        </StackPanel>
+                    </Button>
+                    <Button Click="Freeze_Click"
+                            Background="Transparent" BorderThickness="0"
+                            Width="64" Height="58" Padding="0" CornerRadius="4"
+                            ToolTipService.ToolTip="冻结画面：定格当前这一帧，方便讲解">
+                        <StackPanel Spacing="4">
+                            <FontIcon x:Name="FreezeIcon" Glyph="&#xE769;" FontSize="18"/>
+                            <TextBlock x:Name="FreezeLabel" Text="冻结" FontSize="11" HorizontalAlignment="Center"/>
+                        </StackPanel>
+                    </Button>
+                    <Button Click="Blackout_Click"
+                            Background="Transparent" BorderThickness="0"
+                            Width="64" Height="58" Padding="0" CornerRadius="4"
+                            ToolTipService.ToolTip="黑屏：暂时遮住画面，学生先别看书">
+                        <StackPanel Spacing="4">
+                            <FontIcon x:Name="BlackoutIcon" Glyph="&#xE7B3;" FontSize="18"/>
+                            <TextBlock x:Name="BlackoutLabel" Text="黑屏" FontSize="11" HorizontalAlignment="Center"/>
+                        </StackPanel>
+                    </Button>
+                    <Button Click="Spotlight_Click"
+                            Background="Transparent" BorderThickness="0"
+                            Width="64" Height="58" Padding="0" CornerRadius="4"
+                            ToolTipService.ToolTip="聚光灯：压暗画面，只突出中间一块（滚轮调大小）">
+                        <StackPanel Spacing="4">
+                            <FontIcon x:Name="SpotlightIcon" Glyph="&#xE7B9;" FontSize="18"/>
+                            <TextBlock x:Name="SpotlightLabel" Text="聚光" FontSize="11" HorizontalAlignment="Center"/>
+                        </StackPanel>
+                    </Button>
 
                     <Border Height="1" Width="40"
                             Background="{ThemeResource DividerStrokeColorDefaultBrush}"
@@ -388,9 +424,13 @@
                        Stretch="Uniform"
                        Visibility="{x:Bind Vm.PreviewVisibility, Mode=OneWay}">
                     <Image.RenderTransform>
-                        <RotateTransform x:Name="PreviewRotate" Angle="0"/>
+                        <TransformGroup>
+                            <ScaleTransform x:Name="PreviewFlip"/>
+                            <RotateTransform x:Name="PreviewRotate" Angle="0"/>
+                        </TransformGroup>
                     </Image.RenderTransform>
                 </Image>
+                <!-- 黑屏层与聚光灯层在批注层【之后】声明，见下方 -->
 
                 <!--
                     ══════════ 批注层 ══════════
@@ -429,6 +469,39 @@
                         PointerMoved="AnnotationCanvas_PointerMoved"
                         PointerReleased="AnnotationCanvas_PointerReleased"
                         PointerCanceled="AnnotationCanvas_PointerReleased"/>
+                <!--
+                    ══════════ 黑屏层 ══════════
+                    讲课时需要"先别看屏幕"时用（希沃叫「黑屏」）。
+                    纯黑 + IsHitTestVisible=False，绝不挡交互；
+                    只盖住画面区域，工具栏与状态栏仍然可见，
+                    否则老师没法把黑屏关掉。
+
+                    ⚠ 顺序很关键：必须叠在 AnnotationCanvas【之后】。
+                    XAML 里后声明的元素在上面。黑屏若压在批注下面，
+                    批注的笔迹会浮在黑屏之上 —— 黑屏就成了"黑底白字"，
+                    不是用户要的"屏幕关闭"。
+                -->
+                <Border x:Name="BlackoutLayer"
+                        Background="Black"
+                        Visibility="Collapsed"
+                        IsHitTestVisible="False"/>
+                <!--
+                    ══════════ 聚光灯 / 遮罩层 ══════════
+                    压暗整个画面，只留一个圆形亮区（可拖动、可调大小），
+                    用来把注意力钉在某一行字、某个公式上。
+
+                    同样必须叠在批注层之上：聚光灯的语义是"除了这里都别看"，
+                    底下的批注也该跟着变暗。IsHitTestVisible=False 保证
+                    批注照旧能画（聚光灯只是视觉层，不抢事件）。
+                -->
+                <Canvas x:Name="SpotlightLayer"
+                        Visibility="Collapsed"
+                        IsHitTestVisible="False">
+                    <Path x:Name="SpotlightMask" Fill="#B0000000"/>
+                    <Ellipse x:Name="SpotlightRing"
+                             Stroke="#FFFFFF" StrokeThickness="2"
+                             Fill="Transparent"/>
+                </Canvas>
 
                 <!-- ══════════ 批注工具栏（批注模式下浮现）══════════ -->
                 <Border x:Name="AnnotationToolbar"

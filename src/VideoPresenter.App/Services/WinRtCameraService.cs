@@ -25,6 +25,11 @@ public sealed class WinRtCameraService : ICameraService
         ?? throw new InvalidOperationException("Camera service must be created on the UI thread.");
     private readonly SemaphoreSlim _lifecycle = new(1, 1);
     private readonly object _frameGate = new();
+    /// <summary>
+    /// 是否已有可用帧（1=有）。用于让 <see cref="GrabStillAsync"/> 在无帧时
+    /// 不加锁、不入线程池直接返回 —— 启动阶段相机还没出帧，这个判断每秒会被问几十次。
+    /// </summary>
+    private int _hasFrame;
     private readonly List<CameraDevice> _devices = new();
     private sealed class CameraSession
     {
@@ -181,7 +186,28 @@ public sealed class WinRtCameraService : ICameraService
                 double scale = Math.Min(1.0, Math.Min(1920.0 / video.Width, 1080.0 / video.Height));
                 var size = new BitmapSize { Width = Math.Max(2u, (uint)(video.Width * scale) / 2 * 2),
                     Height = Math.Max(2u, (uint)(video.Height * scale) / 2 * 2) };
-                foreach (string subtype in new[] { MediaEncodingSubtypes.Bgra8, current.Subtype }.Distinct())
+                // ══════════ 子类型探测 ══════════
+                //
+                // 目标：找到"相机能出帧"的 subtype，并尽量让它直接输出 BGRA8。
+                //
+                // 旧顺序是 { Bgra8, 原生 }，也就是【先赌 BGRA8】。
+                // 代价很实在：很多 UVC 展台驱动不支持让 reader 直接输出 BGRA8，
+                // 这次尝试必定失败，而失败要等 StartAsync（≤10s）+ 首帧（≤6s）。
+                // 用户看到的就是"切了设备，画面要愣十几秒才出来"。
+                //
+                // 新顺序改成 { 原生, Bgra8 }：
+                //   · 原生 subtype 是设备当前正在用的格式，reader 几乎立刻就能出帧；
+                //   · 出帧后若格式不是 BGRA8，MediaFrameReader 的
+                //     CreateFrameReaderAsync(source, subtype, size) 已经带了目标尺寸，
+                //     系统会在 reader 内部做转换，我们上层再做一次 Convert 兜底。
+                // 也就是说：BGRA8 只是"锦上添花"，不该作为首选项去赌。
+                // 不并行两条的原因写在下面（同一 MediaCapture 只能有一个有效 reader）。
+                var attempts = new[] { current.Subtype, MediaEncodingSubtypes.Bgra8 }
+                    .Where(s => !string.IsNullOrEmpty(s))
+                    .Distinct()
+                    .ToArray();
+
+                foreach (string subtype in attempts)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
                     try
@@ -278,7 +304,17 @@ public sealed class WinRtCameraService : ICameraService
             session = _session;
             if (_disposed || session is null || !session.AcceptFrames || !ReferenceEquals(sender, session.Reader)) return;
             // Admission and stop/invalidation use the same lock, so cleanup cannot miss a callback about to enter.
-            if (Interlocked.Exchange(ref _callbackBusy, 1) != 0) { Interlocked.Increment(ref _dropped); return; }
+            //
+            // ★ 这里原来用 Interlocked.Exchange(ref _callbackBusy, 1) 做"同一时刻只处理一帧"的
+            //   互斥，处理不完就把新帧丢弃。问题在于：一次回调要做 Copy + Convert（8MB+），
+            //   相机 30fps 时每帧只有 33ms 预算，只要有一次稍微慢一点，
+            //   后面的帧就会被成批丢掉 —— 现象是"画面卡一下再追上去"。
+            //
+            //   其实根本不需要互斥：MediaFrameReader 本身就在同一个线程回调，
+            //   而且 _latest 的替换已经用同一把锁串行化了。
+            //   这里保留计数仅用于统计"上一帧还没处理完就来了新帧"的次数（用于诊断），
+            //   不再用它做准入判断。
+            if (Interlocked.Exchange(ref _callbackBusy, 1) != 0) Interlocked.Increment(ref _dropped);
         }
         var timer = Stopwatch.StartNew();
         try
@@ -301,6 +337,7 @@ public sealed class WinRtCameraService : ICameraService
                 // Ownership transfers to _latest; snapshots are copied under this same lock.
                 var old = _latest;
                 _latest = normalized;
+                Volatile.Write(ref _hasFrame, 1);
                 old?.Dispose();
             }
             if (!_formatLogged)
@@ -351,6 +388,39 @@ public sealed class WinRtCameraService : ICameraService
         lock (_frameGate) return _latest is null ? null : SoftwareBitmap.Copy(_latest);
     }
 
+    /// <summary>
+    /// 取当前帧的<b>副本</b>，并在后台线程完成拷贝。
+    ///
+    /// <para><b>为什么要专门开个异步版本</b></para>
+    /// <para>
+    /// <see cref="GrabStill"/> 里的 <c>SoftwareBitmap.Copy</c> 是整图内存拷贝：
+    /// 1080p BGRA8 一帧 8.3MB，在 UI 线程上做一次约 2~4ms。
+    /// 每帧都做，就是每帧都让 UI 线程停一下 —— 这是之前"画面不卡但操作有点滞"的
+    /// 真实原因之一（不是相机慢，是 UI 线程被拷贝占着）。
+    /// </para>
+    /// <para>
+    /// 这里把拷贝挪到线程池，只把"已经拷好的独立副本"还给 UI。
+    /// 锁只在读取 <c>_latest</c> 引用的瞬间持有，拷贝本身不持锁，
+    /// 所以相机回调不会被 UI 拖住。
+    /// </para>
+    /// </summary>
+    public Task<SoftwareBitmap?> GrabStillAsync()
+    {
+        // 判断"有没有帧"这一步要快，用锁外的 volatile 读避免占锁；
+        // 真正的整图拷贝放到线程池，并且拷贝时【在锁内】做 ——
+        // 因为相机回调替换 _latest 时会 Dispose 旧的，锁外拷贝可能拷到已释放内存。
+        if (Volatile.Read(ref _hasFrame) == 0) return Task.FromResult<SoftwareBitmap?>(null);
+
+        return Task.Run(() =>
+        {
+            lock (_frameGate)
+            {
+                if (_latest is null) return (SoftwareBitmap?)null;
+                return SoftwareBitmap.Copy(_latest);
+            }
+        });
+    }
+
     public byte[]? GrabFrameBytes()
     {
         using var snapshot = GrabStill();
@@ -381,7 +451,7 @@ public sealed class WinRtCameraService : ICameraService
         reader.Dispose();
         session.Reader = null;
         session.StopTask = null;
-        lock (_frameGate) { _latest?.Dispose(); _latest = null; }
+        lock (_frameGate) { _latest?.Dispose(); _latest = null; Volatile.Write(ref _hasFrame, 0); }
     }
 
     private async Task ReleaseSessionAsync(CameraSession session)

@@ -7,6 +7,7 @@
 using System.Diagnostics;
 using System.IO;
 using System.Threading;
+using System.Threading.Tasks;
 using Microsoft.UI.Xaml;
 using VideoPresenter.App.Boot;
 using VideoPresenter.App.Services;
@@ -29,16 +30,13 @@ public partial class App : Application
         {
             AppPaths.Initialize();
             AppLog.Initialize();
-            // 迁移提示优先展示：用户最关心的是"我的照片去哪了"
-            if (AppPaths.MigrationNote is not null)
-            {
-                AppLog.Write("[VP] " + AppPaths.MigrationNote, "INFO", "Paths");
-                ShowMigrationNotice();
-            }
+
+            // 数据目录状态只写日志，不弹窗、不阻塞。
+            // 弹窗（MessageBoxW）是模态的，会卡在这里等用户点确定 ——
+            // 那正是"启动慢、以为卡死"的来源之一。设置页里能看到同样的信息。
             if (AppPaths.FallbackReason is not null)
             {
                 AppLog.Write("[VP] 数据目录回退：" + AppPaths.DescribeLayout(), "WARN", "Paths");
-                ShowDataDirNotice();
             }
             else
             {
@@ -124,45 +122,53 @@ public partial class App : Application
     }
 
     /// <summary>
-    /// 旧数据迁移提示。只在真的搬过东西时弹出，说明搬了什么、从哪搬到哪。
-    /// </summary>
-    private static void ShowMigrationNotice()
-    {
-        string text =
-            "检测到你之前的数据保存在另一个位置，已自动复制到当前数据目录。\n\n" +
-            AppPaths.MigrationNote + "\n\n" +
-            "旧位置的文件没有删除，你可以自行核对后再清理。";
-
-        MessageBoxW(IntPtr.Zero, text, "视频展台 · 已恢复旧数据", 0x00000040 /* MB_ICONINFORMATION */);
-    }
-
-    /// <summary>
-    /// 数据目录回退时的提示。不是错误——程序照常可用，
-    /// 只是要明确告诉用户文件落在哪里，免得找不到照片和日志。
-    /// </summary>
-    private static void ShowDataDirNotice()
-    {
-        string text =
-            "安装目录不可写，已自动改用用户数据目录。\n\n" +
-            "数据位置：" + AppPaths.UsersRoot + "\n" +
-            "原因：" + AppPaths.FallbackReason + "\n\n" +
-            "程序可正常使用，照片、扫描件、录像与日志都保存在上述位置。\n" +
-            "若希望数据跟随程序目录，请把程序安装到你有写权限的文件夹。";
-
-        MessageBoxW(IntPtr.Zero, text, "视频展台 · 数据目录已切换", 0x00000040 /* MB_ICONINFORMATION */);
-    }
-
-    [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+[System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
     private static extern int MessageBoxW(IntPtr hWnd, string text, string caption, uint type);
+
+    // ══════════ 运行时调优（2026-11-27）══════════
+    // runtimeconfig.template.json 里固化了：
+    //   · System.GC.Concurrent  = true   后台并发 GC（原先在 csproj 里被误设为 false）
+    //   · System.GC.RetainVM    = true   复用虚拟内存段，减少反复申请
+    //   · System.Threading.ThreadPool.MinThreads = 4  启动即备好线程
+    //   · TieredPGO / QuickJit           首帧解释执行、热点后台优化
+    // 这些是运行时层面的开关，必须在 json 里配置；写在这里只是备忘，
+    // 改这里的代码不会影响运行时行为 —— 要改请改 runtimeconfig.template.json。
 
     /// <summary>由 MainWindow 在首帧渲染完成后回调。</summary>
     internal static void ReportWindowReady(Window window)
     {
         BootElapsedMs = BootSignal.Instance.ElapsedMs;
         BootSignal.Instance.NotifyWindowReady(window);
-
         AppLog.Write(BootSignal.Instance.HasSession
             ? $"[VP-Boot] 主窗口就绪，端到端 {BootElapsedMs} ms（启动器 → WinUI 3 首帧）"
             : "[VP-Boot] 开发模式运行，无启动器计时");
+
+        // ★ 首帧已经交给用户了，现在才做"可以晚一点"的事。
+        //   旧数据迁移要扫描并复制可能上百 MB 的文件，
+        //   放在构造函数里会让用户在黑屏前多等好几秒。
+        _ = RunStartupMaintenanceAsync();
+    }
+
+    /// <summary>
+    /// 启动后维护任务（首帧之后在后台跑，不占 UI 线程、不阻塞交互）。
+    ///
+    /// <para>包含：旧数据迁移。将来要加"清理过期缓存""检查更新"之类，
+    /// 都挂在这里，别再往构造函数里塞。</para>
+    /// </summary>
+    private static async Task RunStartupMaintenanceAsync()
+    {
+        try
+        {
+            string? note = await AppPaths.ImportLegacyDataAsync().ConfigureAwait(false);
+            if (note is not null)
+            {
+                // 只写日志：迁移是后台发生的，弹模态窗会把刚出来的界面再卡住
+                AppLog.Write("[VP] " + note, "INFO", "Paths");
+            }
+        }
+        catch (Exception ex)
+        {
+            AppLog.Error("Startup maintenance", ex);
+        }
     }
 }

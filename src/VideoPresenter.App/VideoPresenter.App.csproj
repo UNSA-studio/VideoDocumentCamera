@@ -50,6 +50,23 @@
          · DebugSymbols 只保留 pdb 供 CI 归档，不进入安装包。
       仍保留 SelfContained / WindowsAppSDKSelfContained：
         「装完即用、不要求用户预装 .NET 或 WinAppSDK 运行时」是这个项目的底线。 -->
+  <!--
+      GC 配置（2026-11-27 修正）：
+        原来写的是 ConcurrentGarbageCollection=false，
+        这是一个**明显的错误**：工作站非并发 GC 会在分配达到阈值时
+        让分配线程自己去做一次完整回收，那意味着 UI 线程停下来等 GC。
+        展台每帧都要 new SoftwareBitmap（几 MB），分配压力不小，
+        表现为"画面每隔几秒顿一下"。
+
+        桌面交互式应用的正确配置是：
+          · ConcurrentGarbageCollection = true —— GC 在后台线程跑，
+            标记阶段与用户线程并发，暂停时间显著变短；
+          · ServerGarbageCollection 保持 false —— 服务器 GC 会为每核
+            开一个堆和一条 GC 线程，对单窗口桌面程序是纯浪费内存，
+            反而拖慢启动（这也是 .NET 桌面应用的默认推荐）。
+        再叠加 TieredPGO / QuickJit：首帧优先解释执行、后台把热点方法
+        编译到最优，冷启动比全量编译快得多。
+    -->
   <PropertyGroup Condition="'$(Configuration)'=='Release'">
     <PublishReadyToRun>false</PublishReadyToRun>
     <TieredCompilation>true</TieredCompilation>
@@ -57,7 +74,9 @@
     <TieredCompilationQuickJitForLoops>true</TieredCompilationQuickJitForLoops>
     <TieredPGO>true</TieredPGO>
     <ServerGarbageCollection>false</ServerGarbageCollection>
-    <ConcurrentGarbageCollection>false</ConcurrentGarbageCollection>
+    <ConcurrentGarbageCollection>true</ConcurrentGarbageCollection>
+    <!-- 启动时不要预分配大堆：让 GC 根据实际用量慢慢长，首帧更快出现 -->
+    <ConcurrentGarbageCollectionSwitchOnCore>true</ConcurrentGarbageCollectionSwitchOnCore>
     <DebugType>embedded</DebugType>
     <DebugSymbols>false</DebugSymbols>
     <GenerateDocumentationFile>false</GenerateDocumentationFile>

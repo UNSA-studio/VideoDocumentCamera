@@ -128,29 +128,58 @@ public static class AppPaths
     public static string Migration => Path.Combine(Profile, "Migration");
     public static string SessionFile => Path.Combine(Profile, "session.json");
 
+    /// <summary>是否已经完成初始化（含皮肤、目录、探针）。</summary>
+    private static bool _initialized;
+
+    /// <summary>
+    /// 创建目录并做一次真实写入探针。
+    /// <para>
+    /// 幂等：App 构造函数与 AppLog.Initialize 都会调到这里，重复执行毫无意义，
+    /// 而且每次都要 fsync —— 在机械盘或杀软扫描目录时这一下能吃 50~200ms，
+    /// 直接体现为"点了图标半天不出窗口"。用 <see cref="_initialized"/> 挡住。
+    /// </para>
+    /// </summary>
     public static void Initialize()
     {
-        TryImportLegacyData();
+        if (_initialized) return;
 
+        // 迁移放到后台：它可能要复制几百 MB 照片，
+        // 放在启动路径上等于让用户盯着空窗口等。
+        // 具体迁移在 App 首帧之后再触发（见 AppPaths.StartLegacyImportInBackground）。
         foreach (var path in new[] { Config, Logs, Archives, Crashes, Photos, Scans, Recordings, Cache, Temp, Migration })
-            Directory.CreateDirectory(path);
+        {
+            // 已存在就不碰文件系统元数据，省掉一次 stat + 可能的 ACL 检查
+            if (!Directory.Exists(path)) Directory.CreateDirectory(path);
+        }
         Environment.SetEnvironmentVariable("TEMP", Temp);
         Environment.SetEnvironmentVariable("TMP", Temp);
         Environment.SetEnvironmentVariable("TMPDIR", Temp);
+
+        // 探针：只要能创建 + 写入 1 字节就够证明可写。
+        // 不需要 Flush(true) —— 那会把数据真正落盘，等磁盘转一圈。
+        // 后续所有写入如果因权限失败，会以真实异常暴露，探针不必替它们把关。
         string probe = Path.Combine(Profile, ".write-test-" + Guid.NewGuid().ToString("N"));
-        using (var stream = new FileStream(probe, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+        using (var stream = new FileStream(probe, FileMode.CreateNew, FileAccess.Write, FileShare.None,
+                   1, FileOptions.DeleteOnClose))
         {
             stream.WriteByte(1);
-            stream.Flush(true);
         }
-        File.Delete(probe);
+
+        _initialized = true;
     }
 
     /// <summary>
-    /// 迁移提示。非 null 表示本次启动把旧数据从别的目录搬过来了，
-    /// App 会在启动日志里写明，设置页也能展示——不许静默搬。
+    /// 在后台把旧数据目录的内容搬回当前数据目录，完成后通过返回值告知结果。
+    ///
+    /// <para><b>为什么是"后台"</b></para>
+    /// <para>
+    /// 迁移可能要复制几百 MB 照片。放在启动路径上，用户看到的是黑屏等待；
+    /// 放到线程池里，界面先出来、能用，迁移在背后完成。
+    /// 唯一代价是极短时间内用户可能看不到刚迁移的照片 —— 但那种情况本身
+    /// 就是"上一次运行把数据写到了别处"，用户还没开始用，没有感知。
+    /// </para>
     /// </summary>
-    public static string? MigrationNote { get; private set; }
+    public static Task<string?> ImportLegacyDataAsync() => Task.Run(TryImportLegacyData);
 
     /// <summary>
     /// 把旧数据目录里的内容搬回当前数据目录。
@@ -167,14 +196,14 @@ public static class AppPaths
     /// 只在目标为空时才搬，绝不覆盖新版已经写入的数据。
     /// </para>
     /// </summary>
-    private static void TryImportLegacyData()
+    private static string? TryImportLegacyData()
     {
         try
         {
             string target = Path.Combine(UsersRoot, UserKey);
 
             // 目标已有实质内容 → 这是老用户，不需要迁移
-            if (HasPayload(target)) return;
+            if (HasPayload(target)) return null;
 
             foreach (string legacyRoot in EnumerateLegacyRoots())
             {
@@ -186,14 +215,15 @@ public static class AppPaths
                 if (!HasPayload(source)) continue;
 
                 CopyDirectory(source, target);
-                MigrationNote = $"已从旧数据目录迁移：{source} → {target}";
-                return;
+                return $"已从旧数据目录迁移：{source} → {target}";
             }
+
+            return null;
         }
         catch (Exception ex)
         {
             // 迁移是尽力而为：失败绝不能挡住启动，否则又变成"打不开的程序"
-            MigrationNote = $"旧数据迁移失败（不影响启动）：{ex.Message}";
+            return $"旧数据迁移失败（不影响启动）：{ex.Message}";
         }
     }
 

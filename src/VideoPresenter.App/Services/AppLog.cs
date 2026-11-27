@@ -6,6 +6,7 @@ using System.IO;
 using System.Reflection;
 using System.Text;
 using System.Text.Json;
+using System.Threading.Tasks;
 
 namespace VideoPresenter.App.Services;
 
@@ -27,9 +28,46 @@ public static class AppLog
 
     public static void Initialize()
     {
-        AppPaths.Initialize(); // Throw visibly on ACL/disk errors. No hidden AppData fallback.
+        AppPaths.Initialize();
         if (Interlocked.Exchange(ref _initialized, 1) != 0) return;
+
         Directory.CreateDirectory(Path.GetDirectoryName(Marker)!);
+
+        // ★ 旧会话标记扫描 + 迁移检查都挪到后台。
+        //   这两件事都要枚举目录、解析 JSON、比对进程启动时间，
+        //   在机械盘或杀软实时扫描下能吃掉上百毫秒；而它们的结果
+        //   只有出问题时才有意义，完全没有理由挡在启动路径上。
+        _ = Task.Run(() =>
+        {
+            try { InspectStaleSessions(); }
+            catch (Exception ex) { Error("Inspect previous session markers", ex); }
+
+            try { ImportLegacy(); }
+            catch (Exception ex) { Error("Legacy import", ex); }
+        });
+
+        // 当前会话标记必须【同步】写：它记录"本次运行开始了"，
+        // 如果拖到后台，进程若在这几毫秒内崩溃，下次就可能误判为干净退出。
+        using (var process = Process.GetCurrentProcess())
+            File.WriteAllText(Marker, JsonSerializer.Serialize(new { pid = Pid, session = SessionId,
+                started = Started, processStartUtc = process.StartTime.ToUniversalTime().ToString("O") }));
+
+        Write($"START version={Assembly.GetEntryAssembly()?.GetName().Version}; runtime={System.Runtime.InteropServices.RuntimeInformation.FrameworkDescription}; " +
+            $"os={Environment.OSVersion}; arch={System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture}; " +
+            $"processors={Environment.ProcessorCount}; base={AppPaths.InstallRoot}; userData={AppPaths.Profile}; nativeDumps={AppPaths.NativeDumps}", "INFO", "Session");
+        AppDomain.CurrentDomain.UnhandledException += (_, e) => Fatal("AppDomain.UnhandledException terminating=" + e.IsTerminating, e.ExceptionObject as Exception);
+        TaskScheduler.UnobservedTaskException += (_, e) => { Error("TaskScheduler.UnobservedTaskException", e.Exception); e.SetObserved(); };
+        AppDomain.CurrentDomain.ProcessExit += (_, _) => Write("ProcessExit (clean shutdown requires the explicit close record)", "INFO", "Session");
+
+        ArchiveInBackground();
+        _maintenance = new System.Threading.Timer(_ => ArchiveInBackground(), null, TimeSpan.FromHours(1), TimeSpan.FromHours(1));
+    }
+
+    /// <summary>
+    /// 检查上一次会话是否正常退出。只在后台跑，结果写日志 / 归档即可。
+    /// </summary>
+    private static void InspectStaleSessions()
+    {
         foreach (string stale in Directory.EnumerateFiles(Path.GetDirectoryName(Marker)!, "*.json"))
         {
             try
@@ -50,19 +88,6 @@ public static class AppLog
             }
             catch (Exception ex) { Error("Cannot inspect previous session marker " + stale, ex); }
         }
-        using (var process = Process.GetCurrentProcess())
-            File.WriteAllText(Marker, JsonSerializer.Serialize(new { pid = Pid, session = SessionId,
-                started = Started, processStartUtc = process.StartTime.ToUniversalTime().ToString("O") }));
-        Write($"START version={Assembly.GetEntryAssembly()?.GetName().Version}; runtime={System.Runtime.InteropServices.RuntimeInformation.FrameworkDescription}; " +
-            $"os={Environment.OSVersion}; arch={System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture}; " +
-            $"processors={Environment.ProcessorCount}; base={AppPaths.InstallRoot}; userData={AppPaths.Profile}; nativeDumps={AppPaths.NativeDumps}", "INFO", "Session");
-        AppDomain.CurrentDomain.UnhandledException += (_, e) => Fatal("AppDomain.UnhandledException terminating=" + e.IsTerminating, e.ExceptionObject as Exception);
-        TaskScheduler.UnobservedTaskException += (_, e) => { Error("TaskScheduler.UnobservedTaskException", e.Exception); e.SetObserved(); };
-        AppDomain.CurrentDomain.ProcessExit += (_, _) => Write("ProcessExit (clean shutdown requires the explicit close record)", "INFO", "Session");
-        ArchiveInBackground();
-        _maintenance = new System.Threading.Timer(_ => ArchiveInBackground(), null, TimeSpan.FromHours(1), TimeSpan.FromHours(1));
-        // Import only the small legacy config/log, never delete the originals or silently move photos.
-        ImportLegacy();
     }
 
     public static void Write(string message, string level = "INFO", string category = "App")

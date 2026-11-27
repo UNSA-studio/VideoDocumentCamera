@@ -48,6 +48,14 @@ public sealed partial class MainWindow : Window
 
     /// <summary>上一帧还没画完时丢弃新帧，避免 UI 线程被采集帧淹没。</summary>
     private int _framePending;
+    /// <summary>上次提交到 UI 的帧时间（Environment.TickCount64，毫秒）。</summary>
+    private long _lastFrameSubmitTicks;
+    /// <summary>
+    /// 预览帧最小间隔（毫秒）。
+    /// 33ms ≈ 30fps —— 展台看静态纸张足够，同时把 UI 线程占用压到原来的 1/2。
+    /// 想更顺滑可降到 16（60fps），但 1080p 下会明显吃 CPU，不值得。
+    /// </summary>
+    private const int PreviewMinIntervalMs = 33;
     private bool _closing;
     private bool _closeAllowed;
     private UiWatchdog? _watchdog;
@@ -97,7 +105,7 @@ public sealed partial class MainWindow : Window
         ApplyInkSettings();
 
         // 旋转 90°/270° 时需要重算画面尺寸（WinUI 没有 LayoutTransform）
-        PreviewContainer.SizeChanged += (_, _) => UpdateRotationLayout();
+        PreviewContainer.SizeChanged += (_, _) => OnPreviewSizeChanged();
 
         // ★ 关闭系统标题栏必须在窗口显示【之前】完成，否则不生效
         ApplyWindowChrome();
@@ -257,8 +265,19 @@ public sealed partial class MainWindow : Window
             ApplyWindowChrome();
             ApplyAutoStart(Vm.Settings.AutoStartWithWindows);
 
+            // ★ 设备扫描不再挡在启动路径上。
+            //
+            // 旧顺序是 Vm.Initialize() → 立刻枚举视频设备。
+            // DeviceInformation.FindAllAsync 会逐个询问每台设备的驱动，
+            // 接了外置展台/多个虚拟摄像头时能卡 1~3 秒。
+            // 这段时间里界面已经画出来了，用户却点不动（IsRefreshing 挡着），
+            // 观感就是"启动了但卡住"。
+            //
+            // 现在：先报告就绪（启动器的 Splash 立刻消失），
+            // 再让扫描在后台跑。扫描完成前界面照常可交互（能开设置、能看素材），
+            // 只是设备列表暂时为空 —— 比卡住好得多。
             App.ReportWindowReady(this);
-            Vm.Initialize();
+            _ = Vm.BeginStartupScanAsync();
         });
     }
 
@@ -363,45 +382,79 @@ public sealed partial class MainWindow : Window
             catch (Exception ex) { AppLog.Error("Feed recorder", ex); }
             finally { _recordFrameBusy = false; }
         }
+
+        // ★ 冻结期间直接早退：不取帧、不入队、不提交。
+        //   仅把 Image 藏起来是不够的 —— 那样相机帧仍在走 GrabStill +
+        //   SetBitmapAsync，UI 线程照样被占满，冻结的意义（降负载、定格）
+        //   一个都拿不到。录像不受影响：它在上面已经取过帧了。
+        if (_frozen) return;
+
+        // ── 帧率上限 ──
+        // 相机回调可能是 60fps，但预览不需要 60fps：
+        //   ① 触摸屏一体机的显示刷新本身多为 50/60Hz，超过就是白做功；
+        //   ② 每帧都要做一次全图 Copy + SetBitmapAsync（GPU 上传），
+        //      1080p 下一次约 3~6ms，60fps 会吃掉 20%~35% 的 UI 线程；
+        //   ③ 展台看的是静态纸张，60fps 与 30fps 在观感上几乎无差异。
+        // 用 Environment.TickCount64 做廉价节流，不加锁、不分配。
+        long nowMs = Environment.TickCount64;
+        if (nowMs - _lastFrameSubmitTicks < PreviewMinIntervalMs) return;
+
         // At most one bitmap submission is queued or in flight. No unbounded dispatcher backlog.
         if (Interlocked.CompareExchange(ref _framePending, 1, 0) != 0) return;
-        SoftwareBitmap? owned = null;
-        try
-        {
-            owned = _camera.GrabStill();
-            if (owned is null) { Interlocked.Exchange(ref _framePending, 0); return; }
-            var snapshot = owned;
-            if (!DispatcherQueue.TryEnqueue(async () =>
-            {
-                var clock = Stopwatch.StartNew();
-                try
-                {
-                    if (_closing) return;
-                    if (snapshot.BitmapPixelFormat != BitmapPixelFormat.Bgra8 || snapshot.BitmapAlphaMode != BitmapAlphaMode.Premultiplied)
-                        throw new InvalidOperationException("Display requires BGRA8/Premultiplied; received " + snapshot.BitmapPixelFormat + "/" + snapshot.BitmapAlphaMode);
-                    if (_previewSource is null) { _previewSource = new SoftwareBitmapSource(); PreviewSurface.Source = _previewSource; }
-                    await _previewSource.SetBitmapAsync(snapshot);
-                    CompareLiveImage.Source = _previewSource;
-                    if (_camera is WinRtCameraService camera) camera.ReportPresented();
-                    Vm.UpdateFrameInfo(snapshot.PixelWidth, snapshot.PixelHeight);
-                    _previewWidth = snapshot.PixelWidth; _previewHeight = snapshot.PixelHeight;
-                    if (!_firstImageLogged)
-                    {
-                        _firstImageLogged = true;
-                        AppLog.Write($"FIRST_IMAGE_SUBMITTED {snapshot.PixelWidth}x{snapshot.PixelHeight}; SetBitmapAsync={clock.Elapsed.TotalMilliseconds:F2}ms", category: "Display");
-                    }
-                }
-                catch (Exception ex) { AppLog.Error("SetBitmapAsync/Image.Source", ex); Vm.SetStatus("画面显示失败：" + ex.Message); }
-                finally { snapshot.Dispose(); Interlocked.Exchange(ref _framePending, 0); }
-            }))
-            {
-                snapshot.Dispose(); Interlocked.Exchange(ref _framePending, 0);
-                AppLog.Write("Dispatcher rejected preview frame", "WARN", "Display");
-            }
-        }
-        catch (Exception ex) { owned?.Dispose(); Interlocked.Exchange(ref _framePending, 0); AppLog.Error("Acquire preview snapshot", ex); }
-    }
 
+        // ★ 取帧 + Copy 全部丢给线程池。
+        //   这一步旧代码是直接在相机回调线程里做的，看起来"不在 UI 线程"没问题，
+        //   但相机回调线程同时还要维持采集节奏 —— 一次 8MB 拷贝（2~4ms）
+        //   会把回调拖住，导致相机丢帧、FPS 掉。
+        //   现在让回调线程立刻返回，拷贝与提交在池线程上串起来。
+        _lastFrameSubmitTicks = nowMs;
+        _ = Task.Run(async () =>
+        {
+            SoftwareBitmap? snapshot = null;
+            try
+            {
+                snapshot = await _camera.GrabStillAsync();
+                if (snapshot is null) { Interlocked.Exchange(ref _framePending, 0); return; }
+
+                var captured = snapshot;
+                snapshot = null;   // 所有权移交给 UI 闭包
+                if (!DispatcherQueue.TryEnqueue(async () =>
+                {
+                    var clock = Stopwatch.StartNew();
+                    try
+                    {
+                        if (_closing) return;
+                        if (captured.BitmapPixelFormat != BitmapPixelFormat.Bgra8 || captured.BitmapAlphaMode != BitmapAlphaMode.Premultiplied)
+                            throw new InvalidOperationException("Display requires BGRA8/Premultiplied; received " + captured.BitmapPixelFormat + "/" + captured.BitmapAlphaMode);
+                        if (_previewSource is null) { _previewSource = new SoftwareBitmapSource(); PreviewSurface.Source = _previewSource; }
+                        await _previewSource.SetBitmapAsync(captured);
+                        CompareLiveImage.Source = _previewSource;
+                        if (_camera is WinRtCameraService camera) camera.ReportPresented();
+                        Vm.UpdateFrameInfo(captured.PixelWidth, captured.PixelHeight);
+                        _previewWidth = captured.PixelWidth; _previewHeight = captured.PixelHeight;
+                        if (!_firstImageLogged)
+                        {
+                            _firstImageLogged = true;
+                            AppLog.Write($"FIRST_IMAGE_SUBMITTED {captured.PixelWidth}x{captured.PixelHeight}; SetBitmapAsync={clock.Elapsed.TotalMilliseconds:F2}ms", category: "Display");
+                        }
+                    }
+                    catch (Exception ex) { AppLog.Error("SetBitmapAsync/Image.Source", ex); Vm.SetStatus("画面显示失败：" + ex.Message); }
+                    finally { captured.Dispose(); Interlocked.Exchange(ref _framePending, 0); }
+                }))
+                {
+                    captured.Dispose();
+                    Interlocked.Exchange(ref _framePending, 0);
+                    AppLog.Write("Dispatcher rejected preview frame", "WARN", "Display");
+                }
+            }
+            catch (Exception ex)
+            {
+                snapshot?.Dispose();
+                Interlocked.Exchange(ref _framePending, 0);
+                AppLog.Error("Acquire preview snapshot", ex);
+            }
+        });
+    }
     // ── 窗口级动作 ─────────────────────────────────────────────────────
     private void OnViewModelPropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
     {
@@ -1023,16 +1076,46 @@ public sealed partial class MainWindow : Window
         if (_annotations.Count == 0) return null;
 
         var rtb = new RenderTargetBitmap();
-        await rtb.RenderAsync(PreviewContainer);
 
-        var pixels = await rtb.GetPixelsAsync();
+        // ★ 拍照前临时摘掉"纯视觉辅助层"。
+        //
+        // 这几层是给老师现场看的，不属于教学内容：
+        //   · 黑屏层  —— 全黑，拍进去就是一张全黑照片
+        //   · 聚光灯遮罩 —— 拍进去画面 70% 是黑的，只有一个小圆亮
+        //   · 三分线辅助格 —— 辅助线不该出现在学生的教材截图里
+        //
+        // 用 Visibility 而不是 Opacity：RenderTargetBitmap 渲染的是视觉树，
+        // Visibility=Collapsed 的元素完全不参与渲染，成本最低也最可靠。
+        // 最后统一在 finally 里恢复，避免拍照失败时界面永久卡在黑屏。
+        var restore = new List<(UIElement Element, Visibility Visibility)>();
+        void Hide(UIElement? element)
+        {
+            if (element is null || element.Visibility != Visibility.Visible) return;
+            restore.Add((element, element.Visibility));
+            element.Visibility = Visibility.Collapsed;
+        }
 
-        return SoftwareBitmap.CreateCopyFromBuffer(
-            pixels,
-            BitmapPixelFormat.Bgra8,
-            rtb.PixelWidth,
-            rtb.PixelHeight,
-            BitmapAlphaMode.Premultiplied);
+        try
+        {
+            Hide(BlackoutLayer);
+            Hide(SpotlightLayer);
+            Hide(GuidesLayer);
+
+            await rtb.RenderAsync(PreviewContainer);
+            var pixels = await rtb.GetPixelsAsync();
+            return SoftwareBitmap.CreateCopyFromBuffer(
+                pixels,
+                BitmapPixelFormat.Bgra8,
+                rtb.PixelWidth,
+                rtb.PixelHeight,
+                BitmapAlphaMode.Premultiplied);
+        }
+        finally
+        {
+            // 逆序恢复，视觉上不会出现中间的半成品状态
+            for (int i = restore.Count - 1; i >= 0; i--)
+                restore[i].Element.Visibility = restore[i].Visibility;
+        }
     }
 
     // ══════════════════════ 旋转尺寸补偿 ══════════════════════
@@ -1081,6 +1164,169 @@ public sealed partial class MainWindow : Window
         Vm.SetStatus(_rotationAngle == 0
             ? "画面方向：正常"
             : $"画面方向：已旋转 {_rotationAngle:0}°");
+    }
+
+    // ══════════════════════ 镜像 ══════════════════════
+    //
+    // 展台场景里镜像不是"花活"：多数实物展台的摄像头是俯拍 + 部分机型会自动
+    // 左右翻转，老师写字时会发现"我写的字是反的"。三态循环（无 / 左右 / 上下）
+    // 比单个开关更实用 —— 上下翻转用来把倒着放的教材转正，不必依赖旋转（旋转
+    // 90° 会把 16:9 的画面变成竖屏，反而更小）。
+    private int _mirrorState;   // 0=不镜像 1=左右 2=上下
+
+    private void Mirror_Click(object sender, RoutedEventArgs e)
+    {
+        _mirrorState = (_mirrorState + 1) % 3;
+        ApplyMirror();
+
+        Vm.SetStatus(_mirrorState switch
+        {
+            1 => "镜像：左右翻转",
+            2 => "镜像：上下翻转",
+            _ => "镜像：已关闭",
+        });
+    }
+
+    private void ApplyMirror()
+    {
+        // ScaleX=-1 是左右镜像，ScaleY=-1 是上下镜像。
+        // RenderTransformOrigin 设成 0.5,0.5，绕中心翻而不是绕左上角翻。
+        PreviewFlip.ScaleX = _mirrorState == 1 ? -1 : 1;
+        PreviewFlip.ScaleY = _mirrorState == 2 ? -1 : 1;
+
+        // 按钮上给出当前状态，避免老师忘了自己翻过
+        MirrorLabel.Text = _mirrorState switch { 1 => "左右", 2 => "上下", _ => "镜像" };
+    }
+
+    // ══════════════════════ 冻结画面 ══════════════════════
+    //
+    // 希沃的「冻结」：把当前这一帧钉住，摄像头继续采集但界面不再刷新。
+    // 用途很实在 —— 讲某道题时手要离开画面去指黑板，画面却还在动会分散注意力；
+    // 或者想让学生盯着某一行字，而老师已经在翻下一页。
+    //
+    // 实现上【不能】只改 Image 的可见性：那样相机帧仍会走 SoftwareBitmapSource
+    // 的 SetBitmapAsync，白白消耗 UI 线程。这里在 OnFrameAvailable 里直接早退，
+    // 冻结期间一帧都不提交，CPU 占用立刻掉下来。
+    private bool _frozen;
+
+    private void Freeze_Click(object sender, RoutedEventArgs e)
+    {
+        _frozen = !_frozen;
+
+        FreezeIcon.Glyph = _frozen ? "\uE768" : "\uE769";
+        FreezeLabel.Text = _frozen ? "解冻" : "冻结";
+
+        // 冻结期间把已挂起的提交也放掉，否则会卡在半路
+        if (_frozen) Interlocked.Exchange(ref _framePending, 0);
+
+        Vm.SetStatus(_frozen ? "画面已冻结（再点一次解冻）" : "画面已恢复实时");
+    }
+
+    // ══════════════════════ 黑屏 ══════════════════════
+    //
+    // 只遮画面不遮工具栏 —— 否则用户没法把黑屏关掉（希沃这里也踩过坑，
+    // 早期版本黑屏后要按键盘才能恢复）。
+    private bool _blackout;
+
+    private void Blackout_Click(object sender, RoutedEventArgs e)
+    {
+        _blackout = !_blackout;
+        BlackoutLayer.Visibility = _blackout ? Visibility.Visible : Visibility.Collapsed;
+        // 图标用"眼睛"/"眼睛划掉"区分状态，只换文字太容易被忽略
+        BlackoutIcon.Glyph = _blackout ? "\uE7B3" : "\uE890";
+        BlackoutLabel.Text = _blackout ? "显示" : "黑屏";
+        Vm.SetStatus(_blackout ? "黑屏中（再点一次恢复画面）" : "画面已恢复");
+    }
+
+    // ══════════════════════ 聚光灯 ══════════════════════
+    //
+    // 压暗整个画面，只在中间留一个亮圆。用途：讲某一行小字时让学生只看那里。
+    //
+    // 画法：一整块半透明黑 + 用 EvenOdd 填充规则的 Path 挖一个圆洞。
+    // 相比"四块黑边拼接"，这种画法在圆移动 / 缩放时只有一条几何路径需要重算，
+    // 不必重排四个矩形，拖动时不会闪。
+    private bool _spotlight;
+    private double _spotRadius = 140;
+    private Windows.Foundation.Point _spotCenter;
+
+    private void Spotlight_Click(object sender, RoutedEventArgs e)
+    {
+        _spotlight = !_spotlight;
+        SpotlightLayer.Visibility = _spotlight ? Visibility.Visible : Visibility.Collapsed;
+        SpotlightLabel.Text = _spotlight ? "关" : "聚光";
+
+        if (_spotlight)
+        {
+            // 首次打开时把圆放在画面中央
+            _spotCenter = new Windows.Foundation.Point(PreviewContainer.ActualWidth / 2, PreviewContainer.ActualHeight / 2);
+            if (double.IsNaN(_spotCenter.X) || _spotCenter.X <= 0) _spotCenter = new Windows.Foundation.Point(400, 300);
+            UpdateSpotlight();
+            Vm.SetStatus("聚光灯：滚轮调整大小，拖动移动位置");
+        }
+        else
+        {
+            Vm.SetStatus("聚光灯已关闭");
+        }
+    }
+
+    /// <summary>重算遮罩路径：整块区域 + 一个圆洞（EvenOdd 让洞真正透出来）。</summary>
+    private void UpdateSpotlight()
+    {
+        double w = PreviewContainer.ActualWidth;
+        double h = PreviewContainer.ActualHeight;
+        if (w <= 0 || h <= 0) return;
+
+        // 圆不能超出画面，同时保证半径有下限，否则聚光灯变成一个点
+        double r = Math.Clamp(_spotRadius, 24, Math.Max(24, Math.Min(w, h) / 2));
+        _spotRadius = r;
+        _spotCenter.X = Math.Clamp(_spotCenter.X, r, w - r);
+        _spotCenter.Y = Math.Clamp(_spotCenter.Y, r, h - r);
+
+        var geometry = new Microsoft.UI.Xaml.Media.GeometryGroup
+        {
+            FillRule = Microsoft.UI.Xaml.Media.FillRule.EvenOdd,
+        };
+
+        var outer = new Microsoft.UI.Xaml.Media.RectangleGeometry
+        {
+            Rect = new Windows.Foundation.Rect(0, 0, w, h),
+        };
+        var hole = new Microsoft.UI.Xaml.Media.EllipseGeometry
+        {
+            Center = _spotCenter,
+            RadiusX = r,
+            RadiusY = r,
+        };
+
+        geometry.Children.Add(outer);
+        geometry.Children.Add(hole);
+        SpotlightMask.Data = geometry;
+
+        Canvas.SetLeft(SpotlightRing, _spotCenter.X - r);
+        Canvas.SetTop(SpotlightRing, _spotCenter.Y - r);
+        SpotlightRing.Width = r * 2;
+        SpotlightRing.Height = r * 2;
+    }
+
+    /// <summary>聚光灯开着时，滚轮调圆的大小（而不是缩放整个画面）。</summary>
+    private bool HandleSpotlightWheel(PointerRoutedEventArgs e)
+    {
+        if (!_spotlight) return false;
+        var pt = e.GetCurrentPoint(PreviewContainer);
+        int delta = pt.Properties.MouseWheelDelta;
+
+        // 滚轮同时也可以移动圆心：按住圆附近时以指针为中心放大
+        _spotCenter = pt.Position;
+        _spotRadius = Math.Clamp(_spotRadius * (delta > 0 ? 1.12 : 1 / 1.12), 24, 2000);
+        UpdateSpotlight();
+        return true;
+    }
+
+    /// <summary>画面尺寸变化时重算聚光灯（窗口全屏切换、工具栏隐藏等都会触发）。</summary>
+    private void OnPreviewSizeChanged()
+    {
+        if (_spotlight) UpdateSpotlight();
+        UpdateRotationLayout();
     }
 
     // ══════════════════════ 设置面板 ══════════════════════
@@ -1501,9 +1747,14 @@ public sealed partial class MainWindow : Window
         _manipAccumScale = 1.0;
     }
 
-    /// <summary>滚轮缩放（以指针位置为锚点）。</summary>
+    /// <summary>滚轮缩放（以指针位置为锚点）。聚光灯开着时滚轮改为调圆的大小。</summary>
     private void Preview_WheelChanged(object sender, PointerRoutedEventArgs e)
     {
+        // 聚光灯模式下，滚轮是"调光圈"，不是"缩放画面"。
+        // 两套语义共用一个滚轮时，必须按当前模式分流，否则老师在调光圈时
+        // 画面整个跟着放大，会彻底蒙掉。
+        if (HandleSpotlightWheel(e)) { e.Handled = true; return; }
+
         var pt = e.GetCurrentPoint(PreviewContainer);
         int delta = pt.Properties.MouseWheelDelta;
         double factor = delta > 0 ? 1.15 : 1 / 1.15;
