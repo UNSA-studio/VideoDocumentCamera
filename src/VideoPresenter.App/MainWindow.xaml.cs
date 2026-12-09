@@ -13,6 +13,7 @@ using Microsoft.UI.Input;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Animation;
@@ -1166,8 +1167,23 @@ public sealed partial class MainWindow : Window
             : $"画面方向：已旋转 {_rotationAngle:0}°");
     }
 
+    /// <summary>
+    /// 把 ToggleButton 的选中态与真实状态对齐。
+    ///
+    /// <para>
+    /// 为什么必须显式同步：<c>Click</c> 触发时 ToggleButton 已经自己翻转了
+    /// IsChecked。而镜像这种三态循环是拿按钮当「点一下换一档」用的，
+    /// 第三档（关闭）必须显示成未选中 —— 系统自动翻转做不到这一点。
+    /// 每档结束后用真实状态覆盖一次 IsChecked，视觉与内部状态才不会脱节。
+    /// </para>
+    /// </summary>
+    private static void SyncToggleState(object sender, bool on)
+    {
+        if (sender is ToggleButton toggle && toggle.IsChecked != on)
+            toggle.IsChecked = on;
+    }
+
     // ══════════════════════ 镜像 ══════════════════════
-    //
     // 展台场景里镜像不是"花活"：多数实物展台的摄像头是俯拍 + 部分机型会自动
     // 左右翻转，老师写字时会发现"我写的字是反的"。三态循环（无 / 左右 / 上下）
     // 比单个开关更实用 —— 上下翻转用来把倒着放的教材转正，不必依赖旋转（旋转
@@ -1178,6 +1194,10 @@ public sealed partial class MainWindow : Window
     {
         _mirrorState = (_mirrorState + 1) % 3;
         ApplyMirror();
+
+        // 三态循环用 IsChecked 表达"非关闭"：左右/上下都算开启。
+        // 选中态由系统绘制，老师不用读标签也能看出翻过。
+        SyncToggleState(sender, _mirrorState != 0);
 
         Vm.SetStatus(_mirrorState switch
         {
@@ -1215,6 +1235,7 @@ public sealed partial class MainWindow : Window
 
         FreezeIcon.Glyph = _frozen ? "\uE768" : "\uE769";
         FreezeLabel.Text = _frozen ? "解冻" : "冻结";
+        SyncToggleState(sender, _frozen);
 
         // 冻结期间把已挂起的提交也放掉，否则会卡在半路
         if (_frozen) Interlocked.Exchange(ref _framePending, 0);
@@ -1235,6 +1256,7 @@ public sealed partial class MainWindow : Window
         // 图标用"眼睛"/"眼睛划掉"区分状态，只换文字太容易被忽略
         BlackoutIcon.Glyph = _blackout ? "\uE7B3" : "\uE890";
         BlackoutLabel.Text = _blackout ? "显示" : "黑屏";
+        SyncToggleState(sender, _blackout);
         Vm.SetStatus(_blackout ? "黑屏中（再点一次恢复画面）" : "画面已恢复");
     }
 
@@ -1254,6 +1276,7 @@ public sealed partial class MainWindow : Window
         _spotlight = !_spotlight;
         SpotlightLayer.Visibility = _spotlight ? Visibility.Visible : Visibility.Collapsed;
         SpotlightLabel.Text = _spotlight ? "关" : "聚光";
+        SyncToggleState(sender, _spotlight);
 
         if (_spotlight)
         {
@@ -1481,6 +1504,19 @@ public sealed partial class MainWindow : Window
                 ToolBarStack.HorizontalAlignment = HorizontalAlignment.Center;
                 ToolBarStack.VerticalAlignment = VerticalAlignment.Center;
 
+                // ★ 滚动方向必须跟着转。
+                //
+                // ScrollViewer 的方向是写死在 XAML 里的（竖排时只允许上下滚），
+                // 横排后若不改，按钮会在一行里向右不断溢出而【没有横向滚动条】，
+                // 超出部分直接不可达 —— 等于把 1366×768 上的死锁换了个方向重演。
+                // 另外居中的 HorizontalAlignment 会让内容超出后从两端被裁，
+                // 所以横排时改为按需拉伸。
+                ToolBarScroll.VerticalScrollBarVisibility = ScrollBarVisibility.Disabled;
+                ToolBarScroll.VerticalScrollMode = ScrollMode.Disabled;
+                ToolBarScroll.HorizontalScrollBarVisibility = ScrollBarVisibility.Auto;
+                ToolBarScroll.HorizontalScrollMode = ScrollMode.Auto;
+                ToolBarStack.HorizontalAlignment = HorizontalAlignment.Left;
+
                 // 竖排时的按钮是 64×58 的大方块（竖条里正合适），
                 // 横过来后必须瘦身，否则一排方块会非常突兀。
                 SetToolButtonLayout(compact: true);
@@ -1490,7 +1526,19 @@ public sealed partial class MainWindow : Window
 
         // 竖排恢复原尺寸
         if (Vm.Settings.ToolbarPosition is "Left" or "Right")
+        {
             SetToolButtonLayout(compact: false);
+
+            // 从横排切回竖排时，滚动方向必须复位成纵向，
+            // 否则滚轮/拖动会去滚一个根本不存在的横向条。
+            ToolBarScroll.HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled;
+            ToolBarScroll.HorizontalScrollMode = ScrollMode.Disabled;
+            ToolBarScroll.VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
+            ToolBarScroll.VerticalScrollMode = ScrollMode.Auto;
+            ToolBarStack.HorizontalAlignment = HorizontalAlignment.Stretch;
+            ToolBarStack.VerticalAlignment = VerticalAlignment.Top;
+            ToolBarStack.Padding = new Thickness(6, 12, 6, 12);
+        }
     }
 
     /// <summary>
@@ -1506,30 +1554,19 @@ public sealed partial class MainWindow : Window
         {
             switch (child)
             {
+                // ★ 两种按钮都要处理，不能只判 Button。
+            //   工具栏里混着 Button（拍照、旋转…）和 ToggleButton（镜像、冻结、
+            //   黑屏、聚光）。若只匹配 Button，ToggleButton 在横排时不会瘦身，
+            //   会保持 64×58 的大方块卡在一条 40px 高的横条里，直接溢出。
+            //   两者共同基类是 ButtonBase，尺寸与 Padding 在那儿就能统一设。
                 case Button btn:
                 {
-                    if (compact)
-                    {
-                        btn.Width = double.NaN;      // 自适应
-                        btn.Height = 40;
-                        btn.MinWidth = 0;
-                        btn.Padding = new Thickness(10, 0, 10, 0);
-                    }
-                    else
-                    {
-                        btn.Width = 64;
-                        btn.Height = 58;
-                        btn.Padding = new Thickness(0);
-                    }
-
-                    // 按钮内容是个 StackPanel（图标 + 文字）：横排时改成水平
-                    if (btn.Content is StackPanel sp)
-                    {
-                        sp.Orientation = compact ? Orientation.Horizontal : Orientation.Vertical;
-                        sp.Spacing = compact ? 6 : 4;
-                        sp.HorizontalAlignment = HorizontalAlignment.Center;
-                    }
-
+                    ApplyToolButtonSize(btn, compact);
+                    break;
+                }
+                case ToggleButton tbtn:
+                {
+                    ApplyToolButtonSize(tbtn, compact);
                     break;
                 }
 
@@ -1548,10 +1585,42 @@ public sealed partial class MainWindow : Window
                         sep.Height = 1;
                         sep.Margin = new Thickness(0, 6, 0, 6);
                     }
-
                     break;
                 }
             }
+        }
+    }
+
+    /// <summary>
+    /// 按排布方向设置单个工具按钮的尺寸与内容朝向。
+    /// <para>
+    /// compact=false：竖排，64×58 方块，图标在上、文字在下；
+    /// compact=true ：横排，自适应宽 × 40 高，图标在左、文字在右。
+    /// 40 高不是随手取的：微软触摸目标下限是 40×40。
+    /// </para>
+    /// </summary>
+    private static void ApplyToolButtonSize(ButtonBase btn, bool compact)
+    {
+        if (compact)
+        {
+            btn.Width = double.NaN;      // 自适应
+            btn.Height = 40;
+            btn.MinWidth = 0;
+            btn.Padding = new Thickness(10, 0, 10, 0);
+        }
+        else
+        {
+            btn.Width = 64;
+            btn.Height = 58;
+            btn.Padding = new Thickness(0);
+        }
+
+        // 按钮内容是一个 StackPanel（图标 + 文字）：横排时改成水平
+        if (btn.Content is StackPanel sp)
+        {
+            sp.Orientation = compact ? Orientation.Horizontal : Orientation.Vertical;
+            sp.Spacing = compact ? 8 : 4;
+            sp.HorizontalAlignment = HorizontalAlignment.Center;
         }
     }
 
