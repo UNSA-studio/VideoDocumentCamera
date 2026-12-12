@@ -57,6 +57,10 @@ jobs:
       # ══════════ 准备 ══════════
       - name: 检出代码
         uses: actions/checkout@v4
+        with:
+          # fetch-depth: 0 —— 失败归档日志时 git pull --rebase + push 的前提。
+          # 浅克隆没有完整历史，pull --rebase 会失败，push 也会被拒。
+          fetch-depth: 0
 
       # ── 规范化 C++ 源文件行尾 ────────────────────────────────────────────
       #  MSVC 工具链在 Windows 上按 CRLF 处理最稳；rc.exe 对
@@ -152,38 +156,98 @@ jobs:
 
       # ══════════ ① 启动器（C++）══════════
       - name: ① 编译启动器（原生 Win32 C++）
-        run: ${{ env.BUILD_CMD }} -Configuration ${{ env.CONFIGURATION }} -Stage Launcher
+        run: |
+          ${{ env.BUILD_CMD }} -Configuration ${{ env.CONFIGURATION }} -Stage Launcher 2>&1 | Tee-Object -FilePath build-launcher.log
+          exit $LASTEXITCODE
         shell: pwsh
 
       # ══════════ ② 主程序（WinUI 3）══════════
       - name: ② 发布主程序（WinUI 3 自包含）
-        run: ${{ env.BUILD_CMD }} -Configuration ${{ env.CONFIGURATION }} -Stage App
+        run: |
+          ${{ env.BUILD_CMD }} -Configuration ${{ env.CONFIGURATION }} -Stage App 2>&1 | Tee-Object -FilePath build-app.log
+          exit $LASTEXITCODE
         shell: pwsh
 
       # ══════════ ③ MSI ══════════
       - name: ③ 打包 MSI（WiX v4）
-        run: ${{ env.BUILD_CMD }} -Stage Msi
+        run: |
+          ${{ env.BUILD_CMD }} -Stage Msi 2>&1 | Tee-Object -FilePath build-msi.log
+          exit $LASTEXITCODE
         shell: pwsh
 
       # ══════════ ④ EXE ══════════
       - name: ④ 打包 EXE（Inno Setup 6）
-        run: ${{ env.BUILD_CMD }} -Stage Exe
+        run: |
+          ${{ env.BUILD_CMD }} -Stage Exe 2>&1 | Tee-Object -FilePath build-exe.log
+          exit $LASTEXITCODE
         shell: pwsh
 
-      # ══════════ 诊断（失败时）══════════
-      - name: 诊断信息（仅在失败时）
+      # ══════════ 诊断（失败时：归档到仓库）══════════
+      #
+      #  ★ 为什么要把日志 commit 进仓库，而不是只靠 Actions 页面：
+      #    · Actions 的构建日志 / artifact 下载都需要登录认证（archive_download_url
+      #      会返回 401），手机端、外部协作者、其他 AI 会话都拿不到；
+      #    · CI 自带 GITHUB_TOKEN，只要 workflow 声明 permissions: contents: write，
+      #      就能直接把日志写进仓库 —— 之后任何人用 raw 直链免登录就能看。
+      #
+      #  该机制为跨对话共享记忆中的既定方案（2026-12-12 固化），
+      #  关键点：commit 必须带 [skip ci]（否则 CI 推的提交会再次触发构建形成循环）、
+      #  失败才归档（if: failure()）、无变更时不能让 commit 失败掩盖真实错误。
+      - name: 归档构建失败日志到仓库
         if: failure()
         run: |
-          Write-Host "--- 工作目录树 ---"
-          if (Test-Path dist) { Get-ChildItem dist -Recurse -File | Select-Object -First 40 FullName, Length }
-          else { Write-Host "(dist 不存在，构建在更早阶段失败)" }
-          Write-Host "--- build/out ---"
-          if (Test-Path build\out) { Get-ChildItem build\out -Recurse -File | Select-Object -First 40 FullName }
-          else { Write-Host "(build/out 不存在)" }
+          $ErrorActionPreference = 'Continue'
+
+          # 汇总各阶段日志：有的阶段失败了日志不存在，用不存在即跳过的方式处理
+          $logs = @('build-launcher.log','build-app.log','build-msi.log','build-exe.log') |
+            Where-Object { Test-Path $_ }
+
+          $sb = [System.Text.StringBuilder]::new()
+          [void]$sb.AppendLine("# 构建失败日志")
+          [void]$sb.AppendLine()
+          [void]$sb.AppendLine("- 提交：$env:GITHUB_SHA")
+          [void]$sb.AppendLine("- 运行：$env:GITHUB_RUN_ID")
+          [void]$sb.AppendLine("- 触发：$env:GITHUB_EVENT_NAME")
+          [void]$sb.AppendLine()
+
+          foreach ($log in $logs) {
+              [void]$sb.AppendLine("## $log")
+              [void]$sb.AppendLine()
+              [void]$sb.AppendLine('```text')
+              [void]$sb.AppendLine((Get-Content $log -Raw -ErrorAction SilentlyContinue))
+              [void]$sb.AppendLine('```')
+              [void]$sb.AppendLine()
+          }
+
+          if ($logs.Count -eq 0) {
+              [void]$sb.AppendLine("（未捕获到任何构建日志，失败发生在更早阶段，如依赖安装或契约检查。）")
+          }
+
+          Set-Content -Path BUILD_FAILURE_LOG.md -Value $sb.ToString() -Encoding UTF8
+
+          git config user.name  "CI Bot"
+          git config user.email "ci@unsa-studio.invalid"
+
+          git add BUILD_FAILURE_LOG.md
+          git commit -m "ci: archive failing build log [skip ci]" 2>&1 | Out-Null
+          if ($LASTEXITCODE -ne 0) {
+              Write-Host "没有新的归档内容可提交，真实失败信息见上方 step 注解。"
+              exit 0
+          }
+          git pull --rebase origin main 2>&1 | Out-Null
+          git push origin main 2>&1 | Out-Null
+          if ($LASTEXITCODE -eq 0) {
+              Write-Host "已把失败日志归档到仓库根目录 BUILD_FAILURE_LOG.md（[skip ci] 提交）"
+          }
         shell: pwsh
 
       # ══════════ 收集产物 ══════════
+      #
+      # if: success() 是必需的：这两个步骤没有它时，构建失败（比如 ③ 打包 MSI 挂了）
+      # 仍会执行，而 dist/ 里没有产物 → if-no-files-found: error 再炸一次。
+      # 后果是失败注解里混进"找不到文件"这种噪音，把真正的编译错误挤出视野。
       - name: 上传安装包
+        if: success()
         uses: actions/upload-artifact@v4
         with:
           name: 视频展台-安装包
@@ -194,6 +258,7 @@ jobs:
           retention-days: 30
 
       - name: 上传便携版
+        if: success()
         uses: actions/upload-artifact@v4
         with:
           name: 视频展台-便携版
