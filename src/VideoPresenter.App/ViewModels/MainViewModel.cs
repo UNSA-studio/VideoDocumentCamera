@@ -755,6 +755,8 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         catch (Exception ex)
         {
             AppLog.Write($"[VP] 删除文件失败：{ex}");
+            StatusText = $"删除失败：{ex.Message}";
+            return;
         }
 
         Snapshots.Remove(_selectedSnapshot);
@@ -767,22 +769,25 @@ public sealed class MainViewModel : ObservableObject, IDisposable
 
     private void ClearSnapshots()
     {
-        foreach (var s in Snapshots.ToList())
+        int failed = 0;
+        foreach (var snapshot in Snapshots.ToList())
         {
             try
             {
-                if (File.Exists(s.FilePath)) File.Delete(s.FilePath);
+                File.Delete(snapshot.FilePath);
+                Snapshots.Remove(snapshot);
+                if (ReferenceEquals(SelectedSnapshot, snapshot)) SelectedSnapshot = null;
             }
-            catch
+            catch (Exception ex)
             {
-                // 忽略个别文件被占用
+                failed++;
+                AppLog.Error("Delete snapshot", ex);
             }
         }
-        Snapshots.Clear();
         OnPropertyChanged(nameof(SnapshotCount));
         OnPropertyChanged(nameof(SnapshotCountText));
         (ClearSnapshotsCommand as RelayCommand)?.RaiseCanExecuteChanged();
-        StatusText = "已清空素材";
+        StatusText = failed == 0 ? "已清空素材" : $"有 {failed} 个素材删除失败，已保留在列表中";
     }
 
     private void OpenSnapshotFolder()

@@ -34,7 +34,7 @@ if args.update:
     headers = list(ThreadPoolExecutor(max_workers=4).map(fetch, HEADERS))
     all_ids = identifier_map(headers)
     required = set()
-    for file in ['RecordingService.cs', 'CameraService.cs']:
+    for file in ['RecordingService.cs', 'CameraService.cs', 'MediaFoundationInterop.cs']:
         text = (ROOT/'src/VideoPresenter.App/Services'/file).read_text(encoding='utf-8-sig')
         required.update(m[1] for m in re.finditer(r'Guid\s+(\w+)\s*=\s*new\("([0-9a-fA-F-]+)"\)', text) if m[1] in all_ids)
         required.update(m[2] for m in re.finditer(r'Guid\("([0-9a-fA-F-]+)"\).*?\binterface\s+(\w+)', text, re.S) if m[2] in all_ids)
@@ -46,7 +46,7 @@ else:
 identifiers=manifest['identifiers']
 errors=[]
 checked=0
-for file in ['RecordingService.cs', 'CameraService.cs']:
+for file in ['RecordingService.cs', 'CameraService.cs', 'MediaFoundationInterop.cs']:
     text=(ROOT/'src/VideoPresenter.App/Services'/file).read_text(encoding='utf-8-sig')
     declared=[(m[1],m[2]) for m in re.finditer(r'Guid\s+(\w+)\s*=\s*new\("([0-9a-fA-F-]+)"\)',text)]
     declared += [(m[2],m[1]) for m in re.finditer(r'Guid\("([0-9a-fA-F-]+)"\).*?\binterface\s+(\w+)',text,re.S)]
@@ -58,4 +58,19 @@ for file in ['RecordingService.cs', 'CameraService.cs']:
             errors.append(f'{file}: {name}: code={value}; Microsoft SDK={identifiers[name]}')
 for error in errors: print('FAIL',error)
 print(f'Checked {checked} declared identifiers; mismatches={len(errors)}. This does not verify COM vtables or execution.')
+# ComImport does not automatically prepend methods from a managed base interface.
+interop=(ROOT/'src/VideoPresenter.App/Services/MediaFoundationInterop.cs').read_text()
+def methods(name):
+    match=re.search(r'interface '+name+r'\b[^\{]*\{(.*?)\n    \}', interop, re.S)
+    assert match, name
+    return re.findall(r'\[PreserveSig\] int (\w+)\(', match[1])
+base=methods('IMFAttributes')
+expected=['GetSampleFlags','SetSampleFlags','GetSampleTime','SetSampleTime',
+          'GetSampleDuration','SetSampleDuration','GetBufferCount','GetBufferByIndex',
+          'ConvertToContiguousBuffer','AddBuffer','RemoveBufferByIndex',
+          'RemoveAllBuffers','GetTotalLength','CopyToBuffer']
+if len(base)!=30 or methods('IMFSample')!=base+expected:
+    errors.append('IMFSample must include 30 IMFAttributes slots followed by 14 sample slots')
+for error in errors: print('FAIL', error)
+print('COM slot order:', 'FAIL' if errors else 'PASS')
 raise SystemExit(bool(errors))

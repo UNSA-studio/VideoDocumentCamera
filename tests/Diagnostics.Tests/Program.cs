@@ -7,8 +7,13 @@ static void Check(bool ok, string name)
     if (!ok) throw new Exception("FAIL " + name);
     Console.WriteLine("PASS " + name);
 }
+var sampleMethods = typeof(MediaFoundationInterop.IMFSample).GetMethods()
+    .OrderBy(m => m.MetadataToken).Select(m => m.Name).ToArray();
+Check(sampleMethods.Length == 44 && Array.IndexOf(sampleMethods, "SetSampleTime") == 33
+    && Array.IndexOf(sampleMethods, "AddBuffer") == 39, "IMFSample native vtable slots");
 await NativeLifecycleTests.RunAsync();
 AppPaths.Initialize();
+await RecordingLifecycleTests.RunAsync();
 string root = Path.Combine(AppPaths.Temp, "diagnostics-test-" + Guid.NewGuid().ToString("N"));
 Directory.CreateDirectory(root);
 try

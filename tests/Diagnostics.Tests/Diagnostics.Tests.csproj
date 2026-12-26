@@ -9,5 +9,7 @@
     <Compile Include="../../src/VideoPresenter.App/Services/AppPaths.cs" Link="AppPaths.cs"/>
     <Compile Include="../../src/VideoPresenter.App/Services/AppLog.cs" Link="AppLog.cs"/>
     <Compile Include="../../src/VideoPresenter.App/Services/MonthlyLogArchiver.cs" Link="MonthlyLogArchiver.cs"/>
+    <Compile Include="../../src/VideoPresenter.App/Services/RecordingService.cs" Link="RecordingService.cs"/>
+    <Compile Include="../../src/VideoPresenter.App/Services/MediaFoundationInterop.cs" Link="MediaFoundationInterop.cs"/>
   </ItemGroup>
 </Project>

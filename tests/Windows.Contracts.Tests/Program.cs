@@ -74,3 +74,27 @@ try
 }
 finally { Directory.Delete(directory, recursive: true); }
 Console.WriteLine("ALL WINDOWS BITMAP/STORAGE CONTRACTS PASSED (NOT A CAMERA OR WINUI DISPLAY TEST)");
+// Exercise actual COM slots, H.264 finalization and the Windows media parser.
+string recordingRoot = Path.Combine(AppContext.BaseDirectory, "RecordingContracts", Guid.NewGuid().ToString("N"));
+Directory.CreateDirectory(recordingRoot);
+try
+{
+    string path = Path.Combine(recordingRoot, "contract.mp4");
+    using (var recorder = new RecordingService())
+    {
+        Check(recorder.Start(path, 64, 48, 10, 500_000), "H264 recorder starts");
+        byte[] frame = Enumerable.Repeat((byte)128, 64 * 48 * 4).ToArray();
+        for (int i = 0; i < 12; i++)
+        {
+            recorder.WriteFrame(frame);
+            await Task.Delay(100);
+        }
+        recorder.Stop();
+        Check(recorder.LastStopSucceeded, "H264 finalization succeeds");
+    }
+    var file = await StorageFile.GetFileFromPathAsync(path);
+    var video = await file.Properties.GetVideoPropertiesAsync();
+    Check(video.Width == 64 && video.Height == 48 && video.Duration > TimeSpan.Zero,
+        "Finalized MP4 has readable video dimensions and duration");
+}
+finally { Directory.Delete(recordingRoot, recursive: true); }

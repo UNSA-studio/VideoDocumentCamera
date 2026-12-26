@@ -379,7 +379,7 @@ public sealed partial class MainWindow : Window
         {
             _recordFrameBusy = true;
             _recordNextTick = now + Math.Max(1, 1000 / Vm.Settings.RecordFps);
-            try { var bytes = _camera.GrabFrameBytes(); if (bytes is not null) recorder.WriteFrame(bytes); }
+            try { var bytes = _camera.GrabFrameBytes(); if (bytes is not null) recorder.WriteOwnedFrame(bytes); }
             catch (Exception ex) { AppLog.Error("Feed recorder", ex); }
             finally { _recordFrameBusy = false; }
         }
@@ -964,15 +964,16 @@ public sealed partial class MainWindow : Window
     private RecordingService? _recorder;
     private Microsoft.UI.Dispatching.DispatcherQueueTimer? _recordTimer;
     private volatile bool _recordFrameBusy;
+    private Task? _recordStopTask;
 
     /// <summary>设备热插拔轮询定时器。</summary>
     private Microsoft.UI.Dispatching.DispatcherQueueTimer? _deviceTimer;
 
-    private void Record_Click(object sender, RoutedEventArgs e)
+    private async void Record_Click(object sender, RoutedEventArgs e)
     {
         if (_recorder is { IsRecording: true })
         {
-            StopRecording();
+            await StopRecordingAsync();
             return;
         }
 
@@ -981,6 +982,7 @@ public sealed partial class MainWindow : Window
 
     private void StartRecording()
     {
+        if (_closing || _recordStopTask is { IsCompleted: false }) return;
         if (!Vm.IsPreviewing)
         {
             Vm.SetStatus("录像：请先连接设备并开始预览");
@@ -1000,7 +1002,7 @@ public sealed partial class MainWindow : Window
         probe.Dispose();
 
         string dir = AppPaths.Recordings;
-        string path = Path.Combine(dir, $"录像_{DateTime.Now:yyyyMMdd_HHmmss}.mp4");
+        string path = Path.Combine(dir, $"录像_{DateTime.Now:yyyyMMdd_HHmmss_fffffff}.mp4");
 
         _recorder ??= new RecordingService();
 
@@ -1022,7 +1024,7 @@ public sealed partial class MainWindow : Window
         // 每秒刷新一次状态栏，显示录制时长
         _recordTimer = DispatcherQueue.CreateTimer();
         _recordTimer.Interval = TimeSpan.FromSeconds(1);
-        _recordTimer.Tick += (_, _) =>
+        _recordTimer.Tick += async (_, _) =>
         {
             if (_recorder is not { IsRecording: true }) return;
 
@@ -1032,8 +1034,9 @@ public sealed partial class MainWindow : Window
             double limitMinutes = Vm.Settings.RecordMaxMinutes;
             if (limitMinutes > 0 && _recorder.Duration.TotalMinutes >= limitMinutes)
             {
-                StopRecording();
-                Vm.SetStatus($"已达录像时长上限（{limitMinutes:0} 分钟），已自动停止");
+                await StopRecordingAsync();
+                if (!_closing && _recorder is { LastStopSucceeded: true })
+                    Vm.SetStatus($"已达录像时长上限（{limitMinutes:0} 分钟），已自动停止");
             }
         };
         _recordTimer.Start();
@@ -1041,22 +1044,40 @@ public sealed partial class MainWindow : Window
         Vm.SetStatus($"● 录像中 00:00   ·   {Path.GetFileName(path)}");
     }
 
-    private void StopRecording()
+    private Task StopRecordingAsync()
+    {
+        if (_recordStopTask is { IsCompleted: false }) return _recordStopTask;
+        return _recordStopTask = StopRecordingCoreAsync();
+    }
+
+    private async Task StopRecordingCoreAsync()
     {
         _recordTimer?.Stop();
         _recordTimer = null;
-
-        string? path = _recorder?.OutputPath;
-        _recorder?.Stop();
-
-        // 恢复按钮
-        RecordIcon.Glyph = "\uE714";
-        RecordIcon.ClearValue(FontIcon.ForegroundProperty);   // 回到主题默认前景色
-        RecordLabel.Text = "录像";
-
-        if (!string.IsNullOrEmpty(path))
+        RecordButton.IsEnabled = false;
+        RecordLabel.Text = "保存中…";
+        var recorder = _recorder;
+        string? path = recorder?.OutputPath;
+        try
         {
-            Vm.SetStatus($"录像已保存：{Path.GetFileName(path)}");
+            // Draining the encoder and finalizing MP4 must not block the UI dispatcher.
+            if (recorder is not null) await Task.Run(recorder.Stop);
+            if (!_closing && !string.IsNullOrEmpty(path))
+                Vm.SetStatus(recorder is { LastStopSucceeded: true }
+                    ? $"录像已保存：{Path.GetFileName(path)}"
+                    : "录像尚未成功完成，可能仍在收尾或编码失败，请查看诊断日志");
+        }
+        catch (Exception ex)
+        {
+            AppLog.Error("Stop recording", ex);
+            if (!_closing) Vm.SetStatus($"录像保存失败：{ex.Message}");
+        }
+        finally
+        {
+            RecordIcon.Glyph = "\uE714";
+            RecordIcon.ClearValue(FontIcon.ForegroundProperty);
+            RecordLabel.Text = "录像";
+            RecordButton.IsEnabled = !_closing;
         }
     }
 
@@ -2336,7 +2357,7 @@ public sealed partial class MainWindow : Window
         try
         {
             await Vm.ShutdownAsync();
-            if (_recorder is not null) await Task.Run(() => _recorder.Stop());
+            await StopRecordingAsync();
             _recorder?.Dispose();
             if (_hwnd != IntPtr.Zero)
             {

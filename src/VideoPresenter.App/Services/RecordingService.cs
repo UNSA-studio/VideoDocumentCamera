@@ -9,6 +9,7 @@ using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
 
+using static VideoPresenter.App.Services.MediaFoundationInterop;
 namespace VideoPresenter.App.Services;
 
 /// <summary>
@@ -50,6 +51,8 @@ public sealed class RecordingService : IDisposable
 
     // ───────────────────────── 状态 ─────────────────────────
 
+    public bool LastStopSucceeded { get; private set; }
+    private int _writeFailures;
     private readonly object _gate = new();
 
     private IMFSinkWriter? _writer;
@@ -60,7 +63,7 @@ public sealed class RecordingService : IDisposable
     private long _frameIndex;
     private bool _disposed;
 
-    private System.Collections.Concurrent.BlockingCollection<byte[]>? _queue;
+    private System.Collections.Concurrent.BlockingCollection<(byte[] Pixels, long Timestamp)>? _queue;
     private Thread? _writeThread;
     private long _droppedFrames;
 
@@ -159,7 +162,11 @@ public sealed class RecordingService : IDisposable
     {
         lock (_gate)
         {
-            if (IsRecording) return false;
+            if (_disposed || IsRecording || _writeThread is not null) return false;
+            LastStopSucceeded = false;
+            _writeFailures = 0;
+            if (width <= 0 || height <= 0 || width > 8192 || height > 8192 || fps <= 0 || bitrate <= 0)
+                return false;
 
             _clock.Reset();
             _clock.Start();
@@ -236,7 +243,7 @@ public sealed class RecordingService : IDisposable
                 }
 
                 // ④ 后台写入线程
-                _queue = new System.Collections.Concurrent.BlockingCollection<byte[]>(maxQueueFrames);
+                _queue = new System.Collections.Concurrent.BlockingCollection<(byte[] Pixels, long Timestamp)>(maxQueueFrames);
 
                 _writeThread = new Thread(WriteLoop)
                 {
@@ -270,7 +277,8 @@ public sealed class RecordingService : IDisposable
     /// </summary>
     public void WriteFrame(byte[] bgraPixels)
     {
-        if (!IsRecording || _queue is null) return;
+        var queue = _queue;
+        if (!IsRecording || queue is null) return;
 
         int expected = _width * _height * 4;
         if (bgraPixels.Length < expected) return;
@@ -279,9 +287,31 @@ public sealed class RecordingService : IDisposable
         var copy = new byte[expected];
         Buffer.BlockCopy(bgraPixels, 0, copy, 0, expected);
 
-        if (!_queue.TryAdd(copy))
+        EnqueueOwnedFrame(queue, copy);
+    }
+
+    // Capture produces a fresh array; transfer ownership instead of copying 8 MB again at 1080p.
+    internal void WriteOwnedFrame(byte[] pixels)
+    {
+        var queue = _queue;
+        if (!IsRecording || queue is null) return;
+        if (pixels.Length != _width * _height * 4)
         {
-            Interlocked.Increment(ref _droppedFrames);
+            WriteFrame(pixels);
+            return;
+        }
+        EnqueueOwnedFrame(queue, pixels);
+    }
+
+    private void EnqueueOwnedFrame(
+        System.Collections.Concurrent.BlockingCollection<(byte[] Pixels, long Timestamp)> queue, byte[] pixels)
+    {
+        long timestamp = _clock.Elapsed.Ticks;
+        lock (_gate)
+        {
+            if (!IsRecording || !ReferenceEquals(queue, _queue) || queue.IsAddingCompleted) return;
+            if (!queue.TryAdd((pixels, timestamp)))
+                Interlocked.Increment(ref _droppedFrames);
         }
     }
 
@@ -323,29 +353,33 @@ public sealed class RecordingService : IDisposable
 
         if (!threadExited)
         {
-            Log("[VP-REC] 写入线程未在 8 秒内退出，跳过 Finalize —— 该文件可能无法播放");
-        }
-        else
-        {
-            lock (_gate)
+            // The encoder still owns its RCW, queue and MFStartup reference.
+            // Keep them alive and refuse restart until the native write really returns.
+            Log("[VP-REC] 写入仍在进行，延迟收尾；不会释放正在使用的编码器");
+            _ = Task.Run(() =>
             {
-                var writer = _writer;
-                if (writer is not null)
+                try { thread!.Join(); FinishStop(); }
+                catch (Exception ex) { Log($"[VP-REC] 延迟收尾失败：{ex}"); }
+            });
+            return;
+        }
+        FinishStop();
+    }
+
+    private void FinishStop()
+    {
+        lock (_gate)
+        {
+            if (_writer is not null)
+            {
+                try
                 {
-                    try
-                    {
-                        // Finalize 会把 moov 索引写进文件 —— 没有它 MP4 无法播放
-                        int hr = writer.Finalize_();
-                        if (hr < 0) Log($"[VP-REC] Finalize 返回 0x{hr:X8}");
-                    }
-                    catch (Exception ex)
-                    {
-                        Log($"[VP-REC] Finalize 异常：{ex.Message}");
-                    }
+                    Marshal.ThrowExceptionForHR(_writer.Finalize_());
+                    LastStopSucceeded = _frameIndex > 0 && _writeFailures == 0;
                 }
+                catch (Exception ex) { Log($"[VP-REC] Finalize 失败：{ex}"); }
             }
         }
-
         long dropped = DroppedFrames;
 
         lock (_gate)
@@ -370,19 +404,21 @@ public sealed class RecordingService : IDisposable
 
         try
         {
-            foreach (var frame in _queue!.GetConsumingEnumerable())
+            foreach (var queued in _queue!.GetConsumingEnumerable())
             {
                 if (writer is null) break;
 
+                var frame = queued.Pixels;
                 IMFSample? sample = null;
                 IMFMediaBuffer? buffer = null;
 
                 try
                 {
                     int hr = MFCreateMemoryBuffer((uint)frame.Length, out buffer);
-                    if (hr < 0 || buffer is null) continue;
+                    Marshal.ThrowExceptionForHR(hr);
+                    if (buffer is null) throw new InvalidOperationException("MFCreateMemoryBuffer returned null");
 
-                    if (buffer.Lock(out IntPtr ptr, out _, out _) < 0) continue;
+                    Marshal.ThrowExceptionForHR(buffer.Lock(out IntPtr ptr, out _, out _));
 
                     try
                     {
@@ -390,15 +426,16 @@ public sealed class RecordingService : IDisposable
                     }
                     finally
                     {
-                        buffer.Unlock();
+                        Marshal.ThrowExceptionForHR(buffer.Unlock());
                     }
 
-                    buffer.SetCurrentLength((uint)frame.Length);
+                    Marshal.ThrowExceptionForHR(buffer.SetCurrentLength((uint)frame.Length));
 
                     hr = MFCreateSample(out sample);
-                    if (hr < 0 || sample is null) continue;
+                    Marshal.ThrowExceptionForHR(hr);
+                    if (sample is null) throw new InvalidOperationException("MFCreateSample returned null");
 
-                    sample.AddBuffer(buffer);
+                    Marshal.ThrowExceptionForHR(sample.AddBuffer(buffer));
 
                     // ── REC-003：按真实经过时间打时间戳 ──
                     //
@@ -407,23 +444,21 @@ public sealed class RecordingService : IDisposable
                     //   短 —— 录 60 秒、丢 15 帧@30fps 的视频，播放器里只有 59.5 秒，
                     //   整体轻微加速；丢得越多越快。丢帧严重时能快到"看着像快进"。
                     //
-                    // 正确做法：时间戳 = 该帧入队时的真实时钟，帧间隔取
-                    //   "到下一帧的差值"，最后一帧用标称间隔。
-                    // 这里简化成每次都取当前时钟并保证单调递增（编码器要求），
-                    // 相邻帧为空时不重叠 —— 效果等于把丢帧的时间"如实保留"。
-                    long time = _clock.Elapsed.Ticks;      // Stopwatch 就是 100ns
+                    // 入队时间不受编码器排队耗时影响；同时保证时间戳单调递增。
+                    long time = queued.Timestamp;      // TimeSpan.Ticks：100ns 单位
                     lock (_clockGate)
                     {
                         if (time <= _nextSampleTime) time = _nextSampleTime;
                         _nextSampleTime = time + 1;
                     }
-                    sample.SetSampleTime(time);
-                    sample.SetSampleDuration(nominal);
+                    Marshal.ThrowExceptionForHR(sample.SetSampleTime(time));
+                    Marshal.ThrowExceptionForHR(sample.SetSampleDuration(nominal));
 
                     hr = writer.WriteSample(_streamIndex, sample);
 
                     if (hr < 0)
                     {
+                        Interlocked.Increment(ref _writeFailures);
                         Log($"[VP-REC] WriteSample 失败 0x{hr:X8}");
                     }
                     else
@@ -433,6 +468,7 @@ public sealed class RecordingService : IDisposable
                 }
                 catch (Exception ex)
                 {
+                    Interlocked.Increment(ref _writeFailures);
                     Log($"[VP-REC] 写入帧异常：{ex.Message}");
                 }
                 finally
@@ -446,6 +482,7 @@ public sealed class RecordingService : IDisposable
         catch (InvalidOperationException) { }
         catch (Exception ex)
         {
+            Interlocked.Increment(ref _writeFailures);
             Log($"[VP-REC] 写入线程异常：{ex}");
         }
 
@@ -546,79 +583,9 @@ public sealed class RecordingService : IDisposable
     // ───────────────────────── COM 接口 ─────────────────────────
     //  vtable 顺序必须与 Windows SDK 头文件一致。
 
-    [ComImport, Guid("2CD2D921-C447-44A7-A13C-4ADABFC247E3"),
-     InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-    internal interface IMFAttributes
-    {
-        [PreserveSig] int GetItem(ref Guid guidKey, IntPtr pValue);
-        [PreserveSig] int GetItemType(ref Guid guidKey, out int pType);
-        [PreserveSig] int CompareItem(ref Guid guidKey, IntPtr value, [MarshalAs(UnmanagedType.Bool)] out bool pbResult);
-        [PreserveSig] int Compare([MarshalAs(UnmanagedType.Interface)] IMFAttributes pTheirs, int matchType, [MarshalAs(UnmanagedType.Bool)] out bool pbResult);
-        [PreserveSig] int GetUINT32(ref Guid guidKey, out uint punValue);
-        [PreserveSig] int GetUINT64(ref Guid guidKey, out ulong punValue);
-        [PreserveSig] int GetDouble(ref Guid guidKey, out double pfValue);
-        [PreserveSig] int GetGUID(ref Guid guidKey, out Guid pguidValue);
-        [PreserveSig] int GetStringLength(ref Guid guidKey, out uint pcchLength);
-        [PreserveSig] int GetString(ref Guid guidKey, StringBuilder pwszValue, uint cchBufSize, out uint pcchLength);
-        [PreserveSig] int GetAllocatedString(ref Guid guidKey, out IntPtr ppwszValue, out uint pcchLength);
-        [PreserveSig] int GetBlobSize(ref Guid guidKey, out uint pcbBlobSize);
-        [PreserveSig] int GetBlob(ref Guid guidKey, byte[] pBuf, uint cbBufSize, out uint pcbBlobSize);
-        [PreserveSig] int GetAllocatedBlob(ref Guid guidKey, out IntPtr ppBuf, out uint pcbSize);
-        [PreserveSig] int GetUnknown(ref Guid guidKey, ref Guid riid, out IntPtr ppv);
-        [PreserveSig] int SetItem(ref Guid guidKey, IntPtr value);
-        [PreserveSig] int DeleteItem(ref Guid guidKey);
-        [PreserveSig] int DeleteAllItems();
-        [PreserveSig] int SetUINT32(ref Guid guidKey, uint unValue);
-        [PreserveSig] int SetUINT64(ref Guid guidKey, ulong unValue);
-        [PreserveSig] int SetDouble(ref Guid guidKey, double fValue);
-        [PreserveSig] int SetGUID(ref Guid guidKey, ref Guid guidValue);
-        [PreserveSig] int SetString(ref Guid guidKey, [MarshalAs(UnmanagedType.LPWStr)] string wszValue);
-        [PreserveSig] int SetBlob(ref Guid guidKey, byte[] pbBuf, uint cbBufSize);
-        [PreserveSig] int SetUnknown(ref Guid guidKey, [MarshalAs(UnmanagedType.IUnknown)] object pUnknown);
-        [PreserveSig] int LockStore();
-        [PreserveSig] int UnlockStore();
-        [PreserveSig] int GetCount(out uint pcItems);
-        [PreserveSig] int GetItemByIndex(uint unIndex, out Guid pguidKey, IntPtr pValue);
-        [PreserveSig] int CopyAllItems([MarshalAs(UnmanagedType.Interface)] IMFAttributes pDest);
-    }
 
-    [ComImport, Guid("44AE0FA8-EA31-4109-8D2E-4CAE4997C555"),
-     InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-    internal interface IMFMediaType : IMFAttributes
-    {
-        // 继承 IMFAttributes 的全部成员
-    }
 
-    [ComImport, Guid("045FA593-8799-42B8-BC8D-8968C6453507"),
-     InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-    internal interface IMFMediaBuffer
-    {
-        [PreserveSig] int Lock(out IntPtr ppbBuffer, out uint pcbMaxLength, out uint pcbCurrentLength);
-        [PreserveSig] int Unlock();
-        [PreserveSig] int GetCurrentLength(out uint pcbCurrentLength);
-        [PreserveSig] int SetCurrentLength(uint cbCurrentLength);
-        [PreserveSig] int GetMaxLength(out uint pcbMaxLength);
-    }
 
-    [ComImport, Guid("C40A00F2-B93A-4D80-AE8C-5A1C634F58E4"),
-     InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-    internal interface IMFSample : IMFAttributes
-    {
-        [PreserveSig] int GetSampleFlags(out uint pdwSampleFlags);
-        [PreserveSig] int SetSampleFlags(uint dwSampleFlags);
-        [PreserveSig] int GetSampleTime(out long phnsSampleTime);
-        [PreserveSig] int SetSampleTime(long hnsSampleTime);
-        [PreserveSig] int GetSampleDuration(out long phnsSampleDuration);
-        [PreserveSig] int SetSampleDuration(long hnsSampleDuration);
-        [PreserveSig] int GetBufferCount(out uint pdwBufferCount);
-        [PreserveSig] int GetBufferByIndex(uint dwIndex, out IMFMediaBuffer ppBuffer);
-        [PreserveSig] int ConvertToContiguousBuffer(out IMFMediaBuffer ppBuffer);
-        [PreserveSig] int AddBuffer(IMFMediaBuffer pBuffer);
-        [PreserveSig] int RemoveBufferByIndex(uint dwIndex);
-        [PreserveSig] int RemoveAllBuffers();
-        [PreserveSig] int GetTotalLength(out uint pcbTotalLength);
-        [PreserveSig] int CopyToBuffer(IMFMediaBuffer pBuffer);
-    }
 
     [ComImport, Guid("3137F1CD-FE5E-4805-A5D8-FB477448CB3D"),
      InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
