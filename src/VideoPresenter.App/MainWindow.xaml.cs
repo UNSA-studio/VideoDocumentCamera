@@ -983,6 +983,11 @@ public sealed partial class MainWindow : Window
     private void StartRecording()
     {
         if (_closing || _recordStopTask is { IsCompleted: false }) return;
+        if (_recorder is { IsStopping: true })
+        {
+            Vm.SetStatus("上一段录像仍在收尾，请稍候");
+            return;
+        }
         if (!Vm.IsPreviewing)
         {
             Vm.SetStatus("录像：请先连接设备并开始预览");

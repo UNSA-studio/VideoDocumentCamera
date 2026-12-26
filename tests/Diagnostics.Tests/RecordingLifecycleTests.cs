@@ -34,7 +34,13 @@ internal static class RecordingLifecycleTests
         // Simulate a blocked native encoder without invoking any Windows APIs.
         using var release = new ManualResetEventSlim();
         using var recorder = new RecordingService();
-        var worker = new Thread(() => release.Wait()) { IsBackground = true };
+        var worker = new Thread(() =>
+        {
+            release.Wait();
+            // Simulate the owner thread's finally block; no native COM writer is allocated.
+            typeof(RecordingService).GetMethod("FinishStop", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .Invoke(recorder, null);
+        }) { IsBackground = true };
         var threadField = typeof(RecordingService).GetField("_writeThread", BindingFlags.Instance | BindingFlags.NonPublic)!;
         threadField.SetValue(recorder, worker);
         typeof(RecordingService).GetProperty(nameof(RecordingService.IsRecording))!.SetValue(recorder, true);

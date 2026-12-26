@@ -52,7 +52,10 @@ public sealed class RecordingService : IDisposable
     // ───────────────────────── 状态 ─────────────────────────
 
     public bool LastStopSucceeded { get; private set; }
+    public bool IsStopping => !IsRecording && Volatile.Read(ref _writeThread) is not null;
     private int _writeFailures;
+    private int _bitrate;
+    private TaskCompletionSource<bool>? _writerReady;
     private readonly object _gate = new();
 
     private IMFSinkWriter? _writer;
@@ -202,57 +205,29 @@ public sealed class RecordingService : IDisposable
                 }
                 _mfHeld = true;
 
-                // ① 创建 SinkWriter（直接写文件）
-                int hr = MFCreateSinkWriterFromURL(outputPath, IntPtr.Zero, null, out _writer);
-                if (hr < 0 || _writer is null)
-                {
-                    Log($"[VP-REC] MFCreateSinkWriterFromURL 失败 0x{hr:X8}");
-                    return false;
-                }
-
-                // ② 输出类型：H.264 / 指定分辨率帧率码率
-                var outType = CreateVideoType(MFVideoFormat_H264, width, height, fps, bitrate);
-                hr = _writer.AddStream(outType, out _streamIndex);
-                Marshal.ReleaseComObject(outType);
-
-                if (hr < 0)
-                {
-                    Log($"[VP-REC] AddStream 失败 0x{hr:X8}");
-                    Cleanup();
-                    return false;
-                }
-
-                // ③ 输入类型：BGRA32（与采集通路保持一致，编码器内部会转换）
-                var inType = CreateVideoType(MFVideoFormat_RGB32, width, height, fps, 0);
-                hr = _writer.SetInputMediaType(_streamIndex, inType, null);
-                Marshal.ReleaseComObject(inType);
-
-                if (hr < 0)
-                {
-                    Log($"[VP-REC] SetInputMediaType 失败 0x{hr:X8}");
-                    Cleanup();
-                    return false;
-                }
-
-                hr = _writer.BeginWriting();
-                if (hr < 0)
-                {
-                    Log($"[VP-REC] BeginWriting 失败 0x{hr:X8}");
-                    Cleanup();
-                    return false;
-                }
-
-                // ④ 后台写入线程
+                // Native writer interfaces are not safely transferable across apartments.
+                // Create, use, finalize and release them on the same dedicated worker.
+                _bitrate = bitrate;
+                OutputPath = outputPath;
                 _queue = new System.Collections.Concurrent.BlockingCollection<(byte[] Pixels, long Timestamp)>(maxQueueFrames);
-
+                _writerReady = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
                 _writeThread = new Thread(WriteLoop)
                 {
                     IsBackground = true,
                     Name = "VP.RecordWrite",
                     Priority = ThreadPriority.BelowNormal,
                 };
+                _writeThread.SetApartmentState(ApartmentState.MTA);
+                IsRecording = true;
                 _writeThread.Start();
-
+                if (!_writerReady.Task.Wait(TimeSpan.FromSeconds(15)) || !_writerReady.Task.Result)
+                {
+                    IsRecording = false;
+                    _queue.CompleteAdding();
+                    // A timed-out native initialization is still owned by the worker.
+                    // Its finally block will clean up once initialization actually returns.
+                    return false;
+                }
                 OutputPath = outputPath;
                 StartedAt = DateTime.Now;
                 IsRecording = true;
@@ -263,7 +238,16 @@ public sealed class RecordingService : IDisposable
             catch (Exception ex)
             {
                 Log($"[VP-REC] 开始录制异常：{ex}");
-                Cleanup();
+                IsRecording = false;
+                if (_writeThread is null || (_writeThread.ThreadState & System.Threading.ThreadState.Unstarted) != 0)
+                {
+                    Cleanup();
+                    _writeThread = null;
+                }
+                else
+                {
+                    try { _queue?.CompleteAdding(); } catch (ObjectDisposedException) { }
+                }
                 return false;
             }
         }
@@ -352,33 +336,22 @@ public sealed class RecordingService : IDisposable
         }
 
         if (!threadExited)
-        {
-            // The encoder still owns its RCW, queue and MFStartup reference.
-            // Keep them alive and refuse restart until the native write really returns.
-            Log("[VP-REC] 写入仍在进行，延迟收尾；不会释放正在使用的编码器");
-            _ = Task.Run(() =>
-            {
-                try { thread!.Join(); FinishStop(); }
-                catch (Exception ex) { Log($"[VP-REC] 延迟收尾失败：{ex}"); }
-            });
-            return;
-        }
-        FinishStop();
+            Log("[VP-REC] 写入仍在进行，等待拥有编码器的线程自行收尾；不会提前释放原生资源");
+        // WriteLoop owns finalization and cleanup, including when this join times out.
     }
 
     private void FinishStop()
     {
-        lock (_gate)
+        lock (_gate) { IsRecording = false; }
+        // Finalize may block in native code. Never hold the admission lock while calling it.
+        if (_writer is not null)
         {
-            if (_writer is not null)
+            try
             {
-                try
-                {
-                    Marshal.ThrowExceptionForHR(_writer.Finalize_());
-                    LastStopSucceeded = _frameIndex > 0 && _writeFailures == 0;
-                }
-                catch (Exception ex) { Log($"[VP-REC] Finalize 失败：{ex}"); }
+                Marshal.ThrowExceptionForHR(_writer.Finalize_());
+                LastStopSucceeded = _frameIndex > 0 && _writeFailures == 0;
             }
+            catch (Exception ex) { Log($"[VP-REC] Finalize 失败：{ex}"); }
         }
         long dropped = DroppedFrames;
 
@@ -396,6 +369,34 @@ public sealed class RecordingService : IDisposable
     }
 
     private void WriteLoop()
+    {
+        try
+        {
+            Marshal.ThrowExceptionForHR(MFCreateSinkWriterFromURL(OutputPath!, IntPtr.Zero, null, out _writer));
+            if (_writer is null) throw new InvalidOperationException("MFCreateSinkWriterFromURL returned null");
+            var output = CreateVideoType(MFVideoFormat_H264, _width, _height, _fps, _bitrate);
+            try { Marshal.ThrowExceptionForHR(_writer.AddStream(output, out _streamIndex)); }
+            finally { Marshal.ReleaseComObject(output); }
+            var input = CreateVideoType(MFVideoFormat_RGB32, _width, _height, _fps, 0);
+            try { Marshal.ThrowExceptionForHR(_writer.SetInputMediaType(_streamIndex, input, null)); }
+            finally { Marshal.ReleaseComObject(input); }
+            Marshal.ThrowExceptionForHR(_writer.BeginWriting());
+            _writerReady?.TrySetResult(true);
+            WriteQueuedFrames();
+        }
+        catch (Exception ex)
+        {
+            Interlocked.Increment(ref _writeFailures);
+            Log($"[VP-REC] 编码器线程失败：{ex}");
+        }
+        finally
+        {
+            _writerReady?.TrySetResult(false);
+            FinishStop();
+        }
+    }
+
+    private void WriteQueuedFrames()
     {
         var writer = _writer;
         if (writer is null) return;
