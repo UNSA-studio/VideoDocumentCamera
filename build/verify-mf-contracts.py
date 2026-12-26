@@ -59,7 +59,7 @@ for file in ['RecordingService.cs', 'CameraService.cs', 'MediaFoundationInterop.
 for error in errors: print('FAIL',error)
 print(f'Checked {checked} declared identifiers; mismatches={len(errors)}. This does not verify COM vtables or execution.')
 # ComImport does not automatically prepend methods from a managed base interface.
-interop=(ROOT/'src/VideoPresenter.App/Services/MediaFoundationInterop.cs').read_text()
+interop=(ROOT/'src/VideoPresenter.App/Services/MediaFoundationInterop.cs').read_text(encoding='utf-8-sig')
 def methods(name):
     match=re.search(r'interface '+name+r'\b[^\{]*\{(.*?)\n    \}', interop, re.S)
     assert match, name
