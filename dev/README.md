@@ -13,17 +13,17 @@
 ---
 
 * 构建时间：
-2026-12-12 15:44:07
+2026-12-26 17:16:39
  UTC
 * 源码提交：`
-75bc69cb5898ecfce99d8e2b9977ee62543a6751
+b3688ffc2811bf4d1d7420e019df1d57cfa92d43
 `
 * 流水线：
 https://github.com
 /
 UNSA-studio/VideoDocumentCamera
 /actions/runs/
-48992895529
+51980810972
 
 > 需要历史版本或更小的分发体积，请使用 **Releases** 页面；
 > 需要便携版（解压即用）请到 Actions 的 Artifacts 下载。
