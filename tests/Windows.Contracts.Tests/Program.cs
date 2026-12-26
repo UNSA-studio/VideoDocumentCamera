@@ -97,4 +97,14 @@ try
     Check(video.Width == 64 && video.Height == 48 && video.Duration > TimeSpan.Zero,
         "Finalized MP4 has readable video dimensions and duration");
 }
+catch
+{
+    try
+    {
+        foreach (string log in Directory.EnumerateFiles(AppPaths.Logs, "*.log"))
+            Console.WriteLine(File.ReadAllText(log));
+    }
+    catch (Exception logError) { Console.WriteLine(logError.Message); }
+    throw;
+}
 finally { Directory.Delete(recordingRoot, recursive: true); }

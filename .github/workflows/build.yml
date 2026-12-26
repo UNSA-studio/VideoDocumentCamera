@@ -93,15 +93,21 @@ jobs:
           dotnet-version: ${{ env.DOTNET_VERSION }}
 
       - name: Microsoft SDK identifier contract check
-        run: python build/verify-mf-contracts.py
+        run: |
+          python build/verify-mf-contracts.py 2>&1 | Tee-Object -FilePath contract-identifiers.log
+          exit $LASTEXITCODE
         shell: pwsh
 
       - name: Diagnostics regression tests
-        run: dotnet run --project tests/Diagnostics.Tests/Diagnostics.Tests.csproj -c Release
+        run: |
+          dotnet run --project tests/Diagnostics.Tests/Diagnostics.Tests.csproj -c Release 2>&1 | Tee-Object -FilePath contract-diagnostics.log
+          exit $LASTEXITCODE
         shell: pwsh
 
       - name: Windows bitmap and storage runtime contracts
-        run: dotnet run --project tests/Windows.Contracts.Tests/Windows.Contracts.Tests.csproj -c Release
+        run: |
+          dotnet run --project tests/Windows.Contracts.Tests/Windows.Contracts.Tests.csproj -c Release 2>&1 | Tee-Object -FilePath contract-windows.log
+          exit $LASTEXITCODE
         shell: pwsh
 
       - name: 配置 MSBuild（VS2022）
@@ -199,7 +205,7 @@ jobs:
           $ErrorActionPreference = 'Continue'
 
           # 汇总各阶段日志：有的阶段失败了日志不存在，用不存在即跳过的方式处理
-          $logs = @('build-launcher.log','build-app.log','build-msi.log','build-exe.log') |
+          $logs = @('contract-identifiers.log','contract-diagnostics.log','contract-windows.log','build-launcher.log','build-app.log','build-msi.log','build-exe.log') |
             Where-Object { Test-Path $_ }
 
           $sb = [System.Text.StringBuilder]::new()
