@@ -37,7 +37,7 @@ on:
       publish_to_dev:
         description: '把构建产物提交到仓库 dev/ 文件夹'
         type: boolean
-        default: false
+        default: true
 
 permissions:
   contents: write      # 打 tag 时创建 Release
@@ -181,7 +181,7 @@ jobs:
 
       # ══════════ ③ MSI ══════════
       - name: ③ 打包 MSI（WiX v4）
-        if: github.event_name == 'workflow_dispatch' && inputs.publish_to_dev
+        if: github.event_name != 'pull_request'
         run: |
           ${{ env.BUILD_CMD }} -Stage Msi 2>&1 | Tee-Object -FilePath build-msi.log
           exit $LASTEXITCODE
@@ -189,7 +189,7 @@ jobs:
 
       # ══════════ ④ EXE ══════════
       - name: ④ 打包 EXE（Inno Setup 6）
-        if: github.event_name == 'workflow_dispatch' && inputs.publish_to_dev
+        if: github.event_name != 'pull_request'
         run: |
           ${{ env.BUILD_CMD }} -Stage Exe 2>&1 | Tee-Object -FilePath build-exe.log
           exit $LASTEXITCODE
@@ -260,7 +260,7 @@ jobs:
       # 仍会执行，而 dist/ 里没有产物 → if-no-files-found: error 再炸一次。
       # 后果是失败注解里混进"找不到文件"这种噪音，把真正的编译错误挤出视野。
       - name: 上传安装包
-        if: github.event_name == 'workflow_dispatch' && inputs.publish_to_dev
+        if: github.event_name != 'pull_request'
         uses: actions/upload-artifact@v4
         with:
           name: 视频展台-安装包
@@ -271,7 +271,7 @@ jobs:
           retention-days: 30
 
       - name: 上传便携版
-        if: github.event_name == 'workflow_dispatch' && inputs.publish_to_dev
+        if: github.event_name != 'pull_request'
         uses: actions/upload-artifact@v4
         with:
           name: 视频展台-便携版
@@ -281,7 +281,7 @@ jobs:
 
       # ══════════ 打 tag 时挂到 Release ══════════
       - name: 发布 Release
-        if: github.event_name == 'workflow_dispatch' && inputs.publish_to_dev && startsWith(github.ref, 'refs/tags/v')
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
           files: |
@@ -295,10 +295,10 @@ jobs:
       #  目的：GitHub 的 Artifacts 需要登录才能下载；提交进仓库后，
       #        任何人（包括手机浏览器、未登录状态）都能直接从 dev/ 取到安装包。
       #
-      #  仅手动触发并明确勾选发布开关时执行；普通推送只验证。
+      #  开发版：主分支 push 自动刷新 dev/；手动 dispatch 勾选开关也发。
       #  PR 的 GITHUB_TOKEN 是只读的，跑不通；tag 构建处于 detached HEAD，也推不了。
       - name: 发布产物到仓库 dev/
-        if: github.event_name == 'workflow_dispatch' && inputs.publish_to_dev
+        if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && inputs.publish_to_dev)
         run: |
           $ErrorActionPreference = 'Stop'
 
