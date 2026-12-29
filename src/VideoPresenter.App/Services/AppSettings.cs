@@ -348,6 +348,12 @@ public sealed class AppSettings : ObservableObject, IDisposable
         set { if (SetProperty(ref _rememberLastDevice, value)) ScheduleSave(); }
     }
 
+    private string _lastDeviceSymbolicLink = string.Empty;
+    public string LastDeviceSymbolicLink
+    {
+        get => _lastDeviceSymbolicLink;
+        set { if (SetProperty(ref _lastDeviceSymbolicLink, value ?? string.Empty)) ScheduleSave(); }
+    }
     private string _lastDeviceName = "";
     /// <summary>上次成功连接的设备名。</summary>
     public string LastDeviceName

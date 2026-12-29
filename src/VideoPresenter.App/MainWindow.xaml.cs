@@ -98,6 +98,7 @@ public sealed partial class MainWindow : Window
 
         // 拍照时若画面上有批注，把批注一起渲染进截图
         Vm.CaptureComposer = ComposeFrameWithAnnotationsAsync;
+        Vm.BeforeCameraChangeAsync = () => _recorder is { IsRecording: true } || _recordStopTask is { IsCompleted: false } ? StopRecordingAsync() : Task.CompletedTask;
 
         // 设置变化时实时生效（热键开关 / 批注默认值）
         Vm.Settings.PropertyChanged += OnSettingsChanged;
@@ -988,7 +989,7 @@ public sealed partial class MainWindow : Window
             Vm.SetStatus("上一段录像仍在收尾，请稍候");
             return;
         }
-        if (!Vm.IsPreviewing)
+        if (Vm.IsSwitching || !Vm.IsPreviewing)
         {
             Vm.SetStatus("录像：请先连接设备并开始预览");
             return;
@@ -1032,6 +1033,11 @@ public sealed partial class MainWindow : Window
         _recordTimer.Tick += async (_, _) =>
         {
             if (_recorder is not { IsRecording: true }) return;
+            if (!_camera.IsRunning)
+            {
+                await StopRecordingAsync();
+                return;
+            }
 
             Vm.SetStatus($"● 录像中 {_recorder.Duration:mm\\:ss}   ·   {Path.GetFileName(_recorder.OutputPath)}");
 
@@ -1672,6 +1678,7 @@ public sealed partial class MainWindow : Window
         if (DefaultDeviceBox?.SelectedItem is CameraDevice dev)
         {
             Vm.Settings.LastDeviceName = dev.Name;
+            Vm.Settings.LastDeviceSymbolicLink = dev.SymbolicLink;
         }
     }
 
@@ -2179,7 +2186,9 @@ public sealed partial class MainWindow : Window
         };
 
         // 默认设备下拉：把当前记住的设备选中
-        var match = Vm.Devices.FirstOrDefault(d => d.Name == Vm.Settings.LastDeviceName);
+        var match = Vm.Devices.FirstOrDefault(d => d.SymbolicLink == Vm.Settings.LastDeviceSymbolicLink)
+            ?? (string.IsNullOrEmpty(Vm.Settings.LastDeviceSymbolicLink) && Vm.Devices.Count(d => d.Name == Vm.Settings.LastDeviceName) == 1
+                ? Vm.Devices.First(d => d.Name == Vm.Settings.LastDeviceName) : null);
         if (match is not null) DefaultDeviceBox.SelectedItem = match;
 
         RecordFpsBox.SelectedIndex = Vm.Settings.RecordFps switch

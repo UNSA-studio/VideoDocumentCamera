@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework><OutputType>Exe</OutputType>
+    <ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable>
+    <UseSharedCompilation>false</UseSharedCompilation><NuGetAudit>false</NuGetAudit>
+    <AppRoot>../../src/VideoPresenter.App</AppRoot>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="$(AppRoot)/Services/AppPaths.cs;$(AppRoot)/Services/AppLog.cs;$(AppRoot)/Services/MonthlyLogArchiver.cs;$(AppRoot)/Services/AppSettings.cs;$(AppRoot)/Services/RecordingService.cs;$(AppRoot)/Services/MediaFoundationInterop.cs;$(AppRoot)/ViewModels/ObservableObject.cs;$(AppRoot)/ViewModels/MainViewModel.cs" />
+  </ItemGroup>
+</Project>

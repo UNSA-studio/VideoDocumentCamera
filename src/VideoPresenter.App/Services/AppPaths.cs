@@ -202,8 +202,9 @@ public static class AppPaths
         {
             string target = Path.Combine(UsersRoot, UserKey);
 
-            // 目标已有实质内容 → 这是老用户，不需要迁移
-            if (HasPayload(target)) return null;
+            // 日志和配置会先于迁移写入；只能用完成标记判断是否已迁移。
+            string marker = Path.Combine(target, "Migration", "legacy-import.complete");
+            if (File.Exists(marker)) return null;
 
             foreach (string legacyRoot in EnumerateLegacyRoots())
             {
@@ -215,6 +216,8 @@ public static class AppPaths
                 if (!HasPayload(source)) continue;
 
                 CopyDirectory(source, target);
+                Directory.CreateDirectory(Path.GetDirectoryName(marker)!);
+                File.WriteAllText(marker, "Legacy import completed; existing files retained.");
                 return $"已从旧数据目录迁移：{source} → {target}";
             }
 

@@ -265,7 +265,7 @@ public sealed class RecordingService : IDisposable
         if (!IsRecording || queue is null) return;
 
         int expected = _width * _height * 4;
-        if (bgraPixels.Length < expected) return;
+        if (bgraPixels.Length != expected) { Interlocked.Increment(ref _droppedFrames); return; }
 
         // 只保留需要的那部分，避免持有更大的缓冲
         var copy = new byte[expected];

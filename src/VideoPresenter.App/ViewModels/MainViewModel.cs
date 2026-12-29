@@ -74,6 +74,8 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     private bool _isRefreshing;
     private bool _isCapturing;
     private bool _shuttingDown;
+    private TaskCompletionSource<bool>? _captureCompletion;
+    public Func<Task>? BeforeCameraChangeAsync { get; set; }
     private CancellationTokenSource? _switchCts;
     private bool _isRightPanelOpen = true;
     private bool _isComparing;
@@ -96,6 +98,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         _dispatcher = Microsoft.UI.Dispatching.DispatcherQueue.GetForCurrentThread();
 
         Settings = AppSettings.Load();
+        Settings.PropertyChanged += OnSettingPropertyChanged;
 
         // 素材栏的初始展开状态由设置决定
         IsRightPanelOpen = Settings.RightPanelOpenByDefault;
@@ -128,6 +131,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         set
         {
             if (!SetProperty(ref _selectedDevice, value)) return;
+            (TogglePreviewCommand as RelayCommand)?.RaiseCanExecuteChanged();
             AppLog.Write("Device selection: " + (value?.Name ?? "none"), category: "UI");
             if (value is not null && !_shuttingDown) _ = ObserveAsync(() => StartPreviewAsync(value), "切换设备");
         }
@@ -455,8 +459,10 @@ public sealed class MainViewModel : ObservableObject, IDisposable
 
     private async Task CaptureOperationAsync(Func<Task> action)
     {
-        if (_isCapturing || _shuttingDown) return;
+        if (_isCapturing || _shuttingDown || !_camera.IsRunning) return;
         _isCapturing = true;
+        var completion = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _captureCompletion = completion;
         foreach (var command in new[] { CaptureCommand, BurstCaptureCommand, ScanCommand })
             (command as RelayCommand)?.RaiseCanExecuteChanged();
         try { await ObserveAsync(action, "拍照/扫描"); }
@@ -465,6 +471,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
             _isCapturing = false;
             foreach (var command in new[] { CaptureCommand, BurstCaptureCommand, ScanCommand })
                 (command as RelayCommand)?.RaiseCanExecuteChanged();
+            completion.TrySetResult(true);
         }
     }
 
@@ -483,7 +490,9 @@ public sealed class MainViewModel : ObservableObject, IDisposable
             if (SelectedDevice is null)
             {
                 var remembered = Settings.RememberLastDevice
-                    ? Devices.FirstOrDefault(d => d.Name == Settings.LastDeviceName) : null;
+                    ? Devices.FirstOrDefault(d => d.SymbolicLink == Settings.LastDeviceSymbolicLink)
+                      ?? (string.IsNullOrEmpty(Settings.LastDeviceSymbolicLink) && Devices.Count(d => d.Name == Settings.LastDeviceName) == 1
+                          ? Devices.First(d => d.Name == Settings.LastDeviceName) : null) : null;
                 if (remembered is not null) SelectedDevice = remembered;
                 else if (Settings.AutoConnectSingleDevice && Devices.Count == 1) SelectedDevice = Devices[0];
             }
@@ -506,6 +515,8 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         StatusText = "正在连接：" + device.Name + "（界面仍可操作）";
         try
         {
+            if (BeforeCameraChangeAsync is not null) await BeforeCameraChangeAsync();
+            cancellation.Token.ThrowIfCancellationRequested();
             bool started = await _camera.StartAsync(device, cancellation.Token);
             if (_switchCts != cancellation || _shuttingDown) return;
             IsPreviewing = started;
@@ -515,6 +526,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
             if (started && Settings.RememberLastDevice)
             {
                 Settings.LastDeviceName = device.Name;
+                Settings.LastDeviceSymbolicLink = device.SymbolicLink;
                 OnPropertyChanged(nameof(LastDeviceText));
             }
         }
@@ -536,6 +548,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         if (_isPreviewing || _switchCts is not null)
         {
             _switchCts?.Cancel();
+            if (BeforeCameraChangeAsync is not null) await BeforeCameraChangeAsync();
             await _camera.StopAsync();
             IsPreviewing = false;
             StatusText = "预览已暂停";
@@ -545,12 +558,20 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     }
 
     private void OnCameraStatus(object? sender, string message)
-        => _dispatcher.TryEnqueue(() => { StatusText = message; OnPropertyChanged(nameof(DeviceDiagnosticsText)); });
+        => _dispatcher.TryEnqueue(() => { if (_shuttingDown) return; if (!_camera.IsRunning) IsPreviewing = false; StatusText = message; OnPropertyChanged(nameof(DeviceDiagnosticsText)); });
+    private void OnSettingPropertyChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName == nameof(AppSettings.ShowBootTime)) OnPropertyChanged(nameof(BootInfoText));
+        if (e.PropertyName == nameof(AppSettings.LastDeviceName)) OnPropertyChanged(nameof(LastDeviceText));
+    }
 
     public async Task ShutdownAsync()
     {
         _shuttingDown = true;
+        foreach (var command in new[] { CaptureCommand, BurstCaptureCommand, ScanCommand, TogglePreviewCommand, RefreshDevicesCommand })
+            (command as RelayCommand)?.RaiseCanExecuteChanged();
         _switchCts?.Cancel();
+        if (_captureCompletion is not null) await _captureCompletion.Task;
         await _camera.StopAsync();
         IsPreviewing = false;
         Settings.Dispose();
@@ -575,12 +596,13 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     /// </summary>
     private async Task<SoftwareBitmap?> AcquireFrameAsync()
     {
+        if (_shuttingDown || !_camera.IsRunning) return null;
         if (CaptureComposer is not null)
         {
             try
             {
                 var composed = await CaptureComposer();
-                if (composed is not null) return composed;
+                if (composed is not null) { if (!_shuttingDown && _camera.IsRunning) return composed; composed.Dispose(); return null; }
             }
             catch (Exception ex)
             {
@@ -808,6 +830,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
 
     public void Dispose()
     {
+        Settings.PropertyChanged -= OnSettingPropertyChanged;
         _camera.StatusChanged -= OnCameraStatus;
         _camera.Dispose();
     }

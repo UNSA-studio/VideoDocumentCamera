@@ -289,6 +289,9 @@ public sealed class WinRtCameraService : ICameraService
             session.Failure = new InvalidOperationException(message);
             session.AcceptFrames = false;
             _running = false;
+            Volatile.Write(ref _hasFrame, 0);
+            _latest?.Dispose();
+            _latest = null;
             DiagnosticsText = message;
         }
         session.FirstFrame.TrySetException(session.Failure);
@@ -385,7 +388,7 @@ public sealed class WinRtCameraService : ICameraService
 
     public SoftwareBitmap? GrabStill()
     {
-        lock (_frameGate) return _latest is null ? null : SoftwareBitmap.Copy(_latest);
+        lock (_frameGate) return !_running || _latest is null ? null : SoftwareBitmap.Copy(_latest);
     }
 
     /// <summary>
@@ -415,7 +418,7 @@ public sealed class WinRtCameraService : ICameraService
         {
             lock (_frameGate)
             {
-                if (_latest is null) return (SoftwareBitmap?)null;
+                if (!_running || _latest is null) return (SoftwareBitmap?)null;
                 return SoftwareBitmap.Copy(_latest);
             }
         });
