@@ -1,4 +1,4 @@
-// Diagnostic doubles. No COM, real devices or actual media encoding.
+﻿// Diagnostic doubles. No COM, real devices or actual media encoding.
 using Windows.Graphics.Imaging;
 using Windows.Storage;
 namespace Microsoft.UI.Dispatching {
@@ -54,6 +54,10 @@ namespace Windows.ApplicationModel.DataTransfer {
 }
 namespace VideoPresenter.App.Boot { public class BootSignal { public static BootSignal Instance => new(); public bool HasSession=>false; public int ElapsedMs=>0; } }
 namespace VideoPresenter.App.Services {
+    public static class BitmapPixels {
+        // Stub: the real reader needs WinRT buffer APIs; tests only need the blur path to run.
+        public static byte[] ReadBgra(SoftwareBitmap bitmap) => new byte[bitmap.PixelWidth * bitmap.PixelHeight * 4];
+    }
     public static class AppSounds { public static void Capture() {} }
     public static class DocumentScanner { public record Result(bool Found, SoftwareBitmap? Rectified, string Message); public static Result Scan(SoftwareBitmap b)=>new(true,b,"ok"); }
     public class WinRtCameraService : ICameraService {
