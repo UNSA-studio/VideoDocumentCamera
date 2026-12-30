@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+﻿// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Required Notice: Copyright (C) 2026 UNSA Studio
 //
 // 本文件属于视频展台（VideoPresenter）。分发时请随文件一并提供许可条款：
@@ -187,6 +187,7 @@ public sealed partial class MainWindow : Window
         try
         {
             string s = Vm.Settings.InkColor.TrimStart('#');
+            // #AARRGGBB（与 XAML Tag 一致）：先 alpha，再 RGB
             if (s.Length >= 8)
             {
                 _annotationColor = Color.FromArgb(
@@ -194,6 +195,13 @@ public sealed partial class MainWindow : Window
                     Convert.ToByte(s.Substring(2, 2), 16),
                     Convert.ToByte(s.Substring(4, 2), 16),
                     Convert.ToByte(s.Substring(6, 2), 16));
+            }
+            else if (s.Length == 6)
+            {
+                _annotationColor = Color.FromArgb(255,
+                    Convert.ToByte(s.Substring(0, 2), 16),
+                    Convert.ToByte(s.Substring(2, 2), 16),
+                    Convert.ToByte(s.Substring(4, 2), 16));
             }
         }
         catch (Exception ex)
@@ -242,14 +250,8 @@ public sealed partial class MainWindow : Window
         _subclassProc = SubclassProc;
         Win32.SetWindowSubclass(_hwnd, _subclassProc, 1, UIntPtr.Zero);
 
-        // 热键是否注册由设置决定（可在设置面板里开关）
-        ApplyHotKeySettings();
-
-        // 设备热插拔：没设备时自动重扫，插上就能自动出现
-        StartDeviceWatcher();
-        _watchdog = new UiWatchdog(DispatcherQueue);
-
-        UpdateThemeIndicator();
+        // 热键 / 热插拔定时器 / 看门狗都挪到首帧之后（见下方 Idle 回合），
+        // 启动路径上只留必须同步做的事。
 
         // ★ 首帧已经画完 —— 等一个低优先级回合。
         //   顺序很重要：先全屏，再报告就绪。
@@ -259,26 +261,23 @@ public sealed partial class MainWindow : Window
         {
             // 恒定全屏：不再受设置控制（旧 settings.json 里的 StartFullScreen 仅作兼容保留）
             SetFullScreen(true);
+            // 首帧已经出现：先把就绪信号发给启动器。
+            App.ReportWindowReady(this);
+        });
 
-            // 把存放在设置里的开关同步到实际状态（注册表 / 辅助线 / 状态栏与工具栏位置）
+        // 首帧之后再做与画面无关的事（读注册表 / 移动控件 / 扫描设备），
+        // 让从启动到出画面的路径尽可能短。
+        DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Idle, () =>
+        {
+            ApplyHotKeySettings();
+            StartDeviceWatcher();
+            _watchdog = new UiWatchdog(DispatcherQueue);
+            UpdateThemeIndicator();
             ApplyGuides();
             ApplyStatusBarPosition();
             ApplyToolbarPosition();
             ApplyWindowChrome();
             ApplyAutoStart(Vm.Settings.AutoStartWithWindows);
-
-            // ★ 设备扫描不再挡在启动路径上。
-            //
-            // 旧顺序是 Vm.Initialize() → 立刻枚举视频设备。
-            // DeviceInformation.FindAllAsync 会逐个询问每台设备的驱动，
-            // 接了外置展台/多个虚拟摄像头时能卡 1~3 秒。
-            // 这段时间里界面已经画出来了，用户却点不动（IsRefreshing 挡着），
-            // 观感就是"启动了但卡住"。
-            //
-            // 现在：先报告就绪（启动器的 Splash 立刻消失），
-            // 再让扫描在后台跑。扫描完成前界面照常可交互（能开设置、能看素材），
-            // 只是设备列表暂时为空 —— 比卡住好得多。
-            App.ReportWindowReady(this);
             _ = Vm.BeginStartupScanAsync();
         });
     }
@@ -547,7 +546,27 @@ public sealed partial class MainWindow : Window
     {
         AnnotationCanvas.Visibility = Visibility.Visible;
         AnnotationCanvas.IsHitTestVisible = on;
-        AnnotationToolbar.Visibility = on ? Visibility.Visible : Visibility.Collapsed;
+
+        if (on)
+        {
+            AnnotationToolbar.Visibility = Visibility.Visible;
+            AnnotationToolbar.Opacity = 0;
+            var sb = new Storyboard();
+            var fade = new DoubleAnimation
+            {
+                To = 1,
+                Duration = new Duration(TimeSpan.FromMilliseconds(180)),
+                EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
+            };
+            Storyboard.SetTarget(fade, AnnotationToolbar);
+            Storyboard.SetTargetProperty(fade, "Opacity");
+            sb.Children.Add(fade);
+            sb.Begin();
+        }
+        else
+        {
+            AnnotationToolbar.Visibility = Visibility.Collapsed;
+        }
 
         // 批注开启时把手势交给批注层：ManipulationMode=None 后，
         // 预览容器的捏合/拖动不再抢事件，画笔可以连续画不被"缩放"打断。
@@ -808,12 +827,15 @@ public sealed partial class MainWindow : Window
         {
             string s = hex.TrimStart('#');
 
-            byte r = Convert.ToByte(s.Substring(0, 2), 16);
-            byte g = Convert.ToByte(s.Substring(2, 2), 16);
-            byte b = Convert.ToByte(s.Substring(4, 2), 16);
-            byte a = s.Length >= 8 ? Convert.ToByte(s.Substring(6, 2), 16) : (byte)255;
+            // 统一按 #AARRGGBB 解析（与设置里 InkColor 及 XAML Tag 的写法一致）
+            byte a = s.Length >= 8 ? Convert.ToByte(s.Substring(0, 2), 16) : (byte)255;
+            int o = s.Length >= 8 ? 2 : 0;
+            byte r = Convert.ToByte(s.Substring(o, 2), 16);
+            byte g = Convert.ToByte(s.Substring(o + 2, 2), 16);
+            byte b = Convert.ToByte(s.Substring(o + 4, 2), 16);
 
             _annotationColor = Color.FromArgb(a, r, g, b);
+            Vm.Settings.InkColor = hex.ToUpperInvariant();
         }
         catch (Exception ex)
         {
@@ -1130,8 +1152,6 @@ public sealed partial class MainWindow : Window
 
         try
         {
-            Hide(BlackoutLayer);
-            Hide(SpotlightLayer);
             Hide(GuidesLayer);
 
             await rtb.RenderAsync(PreviewContainer);
@@ -1186,6 +1206,11 @@ public sealed partial class MainWindow : Window
     // ══════════════════════ 旋转 ══════════════════════
 
     /// <summary>顺时针旋转 90°（0° → 90° → 180° → 270° 循环）。</summary>
+    private void Scan_Click(object sender, RoutedEventArgs e)
+    {
+        if (Vm.ScanCommand.CanExecute(null)) Vm.ScanCommand.Execute(null);
+    }
+
     private void Rotate_Click(object sender, RoutedEventArgs e)
     {
         _rotationAngle = (_rotationAngle + 90) % 360;
@@ -1215,41 +1240,6 @@ public sealed partial class MainWindow : Window
             toggle.IsChecked = on;
     }
 
-    // ══════════════════════ 镜像 ══════════════════════
-    // 展台场景里镜像不是"花活"：多数实物展台的摄像头是俯拍 + 部分机型会自动
-    // 左右翻转，老师写字时会发现"我写的字是反的"。三态循环（无 / 左右 / 上下）
-    // 比单个开关更实用 —— 上下翻转用来把倒着放的教材转正，不必依赖旋转（旋转
-    // 90° 会把 16:9 的画面变成竖屏，反而更小）。
-    private int _mirrorState;   // 0=不镜像 1=左右 2=上下
-
-    private void Mirror_Click(object sender, RoutedEventArgs e)
-    {
-        _mirrorState = (_mirrorState + 1) % 3;
-        ApplyMirror();
-
-        // 三态循环用 IsChecked 表达"非关闭"：左右/上下都算开启。
-        // 选中态由系统绘制，老师不用读标签也能看出翻过。
-        SyncToggleState(sender, _mirrorState != 0);
-
-        Vm.SetStatus(_mirrorState switch
-        {
-            1 => "镜像：左右翻转",
-            2 => "镜像：上下翻转",
-            _ => "镜像：已关闭",
-        });
-    }
-
-    private void ApplyMirror()
-    {
-        // ScaleX=-1 是左右镜像，ScaleY=-1 是上下镜像。
-        // RenderTransformOrigin 设成 0.5,0.5，绕中心翻而不是绕左上角翻。
-        PreviewFlip.ScaleX = _mirrorState == 1 ? -1 : 1;
-        PreviewFlip.ScaleY = _mirrorState == 2 ? -1 : 1;
-
-        // 按钮上给出当前状态，避免老师忘了自己翻过
-        MirrorLabel.Text = _mirrorState switch { 1 => "左右", 2 => "上下", _ => "镜像" };
-    }
-
     // ══════════════════════ 冻结画面 ══════════════════════
     //
     // 希沃的「冻结」：把当前这一帧钉住，摄像头继续采集但界面不再刷新。
@@ -1265,9 +1255,8 @@ public sealed partial class MainWindow : Window
     {
         _frozen = !_frozen;
 
-        FreezeIcon.Glyph = _frozen ? "\uE768" : "\uE769";
-        FreezeLabel.Text = _frozen ? "解冻" : "冻结";
-        SyncToggleState(sender, _frozen);
+        if (sender is MenuFlyoutItem item)
+            item.Text = _frozen ? "解冻画面" : "冻结画面";
 
         // 冻结期间把已挂起的提交也放掉，否则会卡在半路
         if (_frozen) Interlocked.Exchange(ref _framePending, 0);
@@ -1275,112 +1264,94 @@ public sealed partial class MainWindow : Window
         Vm.SetStatus(_frozen ? "画面已冻结（再点一次解冻）" : "画面已恢复实时");
     }
 
-    // ══════════════════════ 黑屏 ══════════════════════
-    //
-    // 只遮画面不遮工具栏 —— 否则用户没法把黑屏关掉（希沃这里也踩过坑，
-    // 早期版本黑屏后要按键盘才能恢复）。
-    private bool _blackout;
-
-    private void Blackout_Click(object sender, RoutedEventArgs e)
+    /// <summary>连拍：首次点击且尚未配置过时，先弹「连拍配置」窗口让老师填数字。</summary>
+    private async void BurstCapture_Click(object sender, RoutedEventArgs e)
     {
-        _blackout = !_blackout;
-        BlackoutLayer.Visibility = _blackout ? Visibility.Visible : Visibility.Collapsed;
-        // 图标用"眼睛"/"眼睛划掉"区分状态，只换文字太容易被忽略
-        BlackoutIcon.Glyph = _blackout ? "\uE7B3" : "\uE890";
-        BlackoutLabel.Text = _blackout ? "显示" : "黑屏";
-        SyncToggleState(sender, _blackout);
-        Vm.SetStatus(_blackout ? "黑屏中（再点一次恢复画面）" : "画面已恢复");
-    }
-
-    // ══════════════════════ 聚光灯 ══════════════════════
-    //
-    // 压暗整个画面，只在中间留一个亮圆。用途：讲某一行小字时让学生只看那里。
-    //
-    // 画法：一整块半透明黑 + 用 EvenOdd 填充规则的 Path 挖一个圆洞。
-    // 相比"四块黑边拼接"，这种画法在圆移动 / 缩放时只有一条几何路径需要重算，
-    // 不必重排四个矩形，拖动时不会闪。
-    private bool _spotlight;
-    private double _spotRadius = 140;
-    private Windows.Foundation.Point _spotCenter;
-
-    private void Spotlight_Click(object sender, RoutedEventArgs e)
-    {
-        _spotlight = !_spotlight;
-        SpotlightLayer.Visibility = _spotlight ? Visibility.Visible : Visibility.Collapsed;
-        SpotlightLabel.Text = _spotlight ? "关" : "聚光";
-        SyncToggleState(sender, _spotlight);
-
-        if (_spotlight)
+        try
         {
-            // 首次打开时把圆放在画面中央
-            _spotCenter = new Windows.Foundation.Point(PreviewContainer.ActualWidth / 2, PreviewContainer.ActualHeight / 2);
-            if (double.IsNaN(_spotCenter.X) || _spotCenter.X <= 0) _spotCenter = new Windows.Foundation.Point(400, 300);
-            UpdateSpotlight();
-            Vm.SetStatus("聚光灯：滚轮调整大小，拖动移动位置");
+            if (!Vm.Settings.BurstConfigured)
+            {
+                bool ok = await ShowBurstConfigDialogAsync();
+                if (!ok) return;
+            }
+            if (Vm.BurstCaptureCommand.CanExecute(null))
+                Vm.BurstCaptureCommand.Execute(null);
         }
-        else
+        catch (Exception ex)
         {
-            Vm.SetStatus("聚光灯已关闭");
+            AppLog.Error("BurstCapture_Click", ex);
         }
     }
 
-    /// <summary>重算遮罩路径：整块区域 + 一个圆洞（EvenOdd 让洞真正透出来）。</summary>
-    private void UpdateSpotlight()
+    private async Task<bool> ShowBurstConfigDialogAsync()
     {
-        double w = PreviewContainer.ActualWidth;
-        double h = PreviewContainer.ActualHeight;
-        if (w <= 0 || h <= 0) return;
-
-        // 圆不能超出画面，同时保证半径有下限，否则聚光灯变成一个点
-        double r = Math.Clamp(_spotRadius, 24, Math.Max(24, Math.Min(w, h) / 2));
-        _spotRadius = r;
-        _spotCenter.X = Math.Clamp(_spotCenter.X, r, w - r);
-        _spotCenter.Y = Math.Clamp(_spotCenter.Y, r, h - r);
-
-        var geometry = new Microsoft.UI.Xaml.Media.GeometryGroup
+        var intervalBox = new TextBox
         {
-            FillRule = Microsoft.UI.Xaml.Media.FillRule.EvenOdd,
+            Text = Vm.Settings.BurstIntervalValue.ToString(System.Globalization.CultureInfo.InvariantCulture),
+            PlaceholderText = "1",
+            Width = 110,
+        };
+        var unitBox = new ComboBox { Width = 90, SelectionMode = ListSelectionMode.Single };
+        unitBox.Items.Add("ms");
+        unitBox.Items.Add("s");
+        unitBox.Items.Add("m");
+        unitBox.SelectedIndex = Vm.Settings.BurstIntervalUnit switch { "ms" => 0, "m" => 2, _ => 1 };
+
+        var countBox = new TextBox
+        {
+            Text = ((int)Math.Round(Vm.Settings.BurstCount)).ToString(),
+            PlaceholderText = "3",
+            Width = 110,
         };
 
-        var outer = new Microsoft.UI.Xaml.Media.RectangleGeometry
+        var focusGuard = new CheckBox
         {
-            Rect = new Windows.Foundation.Rect(0, 0, w, h),
-        };
-        var hole = new Microsoft.UI.Xaml.Media.EllipseGeometry
-        {
-            Center = _spotCenter,
-            RadiusX = r,
-            RadiusY = r,
+            Content = "对焦保护（画面模糊度过高时拒拍并重新计时）",
+            IsChecked = Vm.Settings.BurstFocusGuard,
         };
 
-        geometry.Children.Add(outer);
-        geometry.Children.Add(hole);
-        SpotlightMask.Data = geometry;
+        var panel = new StackPanel { Spacing = 14 };
+        var row1 = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        row1.Children.Add(new TextBlock { Text = "间隔", VerticalAlignment = VerticalAlignment.Center, Width = 64 });
+        row1.Children.Add(intervalBox);
+        row1.Children.Add(unitBox);
+        panel.Children.Add(row1);
+        var row2 = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        row2.Children.Add(new TextBlock { Text = "数量", VerticalAlignment = VerticalAlignment.Center, Width = 64 });
+        row2.Children.Add(countBox);
+        panel.Children.Add(row2);
+        panel.Children.Add(focusGuard);
 
-        Canvas.SetLeft(SpotlightRing, _spotCenter.X - r);
-        Canvas.SetTop(SpotlightRing, _spotCenter.Y - r);
-        SpotlightRing.Width = r * 2;
-        SpotlightRing.Height = r * 2;
-    }
+        var dialog = new ContentDialog
+        {
+            Title = "连拍配置",
+            Content = panel,
+            PrimaryButtonText = "开始连拍",
+            CloseButtonText = "取消",
+            DefaultButton = ContentDialogButton.Primary,
+            XamlRoot = RootGrid.XamlRoot,
+        };
 
-    /// <summary>聚光灯开着时，滚轮调圆的大小（而不是缩放整个画面）。</summary>
-    private bool HandleSpotlightWheel(PointerRoutedEventArgs e)
-    {
-        if (!_spotlight) return false;
-        var pt = e.GetCurrentPoint(PreviewContainer);
-        int delta = pt.Properties.MouseWheelDelta;
+        var result = await dialog.ShowAsync();
+        if (result != ContentDialogResult.Primary) return false;
 
-        // 滚轮同时也可以移动圆心：按住圆附近时以指针为中心放大
-        _spotCenter = pt.Position;
-        _spotRadius = Math.Clamp(_spotRadius * (delta > 0 ? 1.12 : 1 / 1.12), 24, 2000);
-        UpdateSpotlight();
+        if (!double.TryParse(intervalBox.Text, System.Globalization.NumberStyles.Float,
+                System.Globalization.CultureInfo.InvariantCulture, out double iv) || iv < 0)
+            iv = 1;
+        if (!int.TryParse(countBox.Text, out int cnt) || cnt < 1) cnt = 3;
+        if (cnt > 99) cnt = 99;
+
+        Vm.Settings.BurstIntervalValue = iv;
+        Vm.Settings.BurstIntervalUnit = unitBox.SelectedIndex switch { 0 => "ms", 2 => "m", _ => "s" };
+        Vm.Settings.BurstCount = cnt;
+        Vm.Settings.BurstFocusGuard = focusGuard.IsChecked == true;
+        Vm.Settings.BurstConfigured = true;
         return true;
     }
 
     /// <summary>画面尺寸变化时重算聚光灯（窗口全屏切换、工具栏隐藏等都会触发）。</summary>
     private void OnPreviewSizeChanged()
     {
-        if (_spotlight) UpdateSpotlight();
         UpdateRotationLayout();
     }
 
@@ -1482,7 +1453,7 @@ public sealed partial class MainWindow : Window
         var rows = ContentArea.RowDefinitions;
 
         // ── ① 先复位成"左侧竖排"形态 ──
-        cols[0].Width = new GridLength(76);
+        cols[0].Width = new GridLength(84);
         cols[2].Width = new GridLength(0);
         rows[0].Height = new GridLength(0);
         rows[2].Height = new GridLength(0);
@@ -1508,7 +1479,7 @@ public sealed partial class MainWindow : Window
             case "Right":
             {
                 cols[0].Width = new GridLength(0);
-                cols[2].Width = new GridLength(76);
+                cols[2].Width = new GridLength(84);
                 Grid.SetColumn(ToolBar, 2);
                 break;
             }
@@ -1855,7 +1826,6 @@ public sealed partial class MainWindow : Window
         // 聚光灯模式下，滚轮是"调光圈"，不是"缩放画面"。
         // 两套语义共用一个滚轮时，必须按当前模式分流，否则老师在调光圈时
         // 画面整个跟着放大，会彻底蒙掉。
-        if (HandleSpotlightWheel(e)) { e.Handled = true; return; }
 
         var pt = e.GetCurrentPoint(PreviewContainer);
         int delta = pt.Properties.MouseWheelDelta;

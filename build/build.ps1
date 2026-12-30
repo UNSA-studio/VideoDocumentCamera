@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     「视频展台」构建 / 出包脚本（分阶段）。
 
@@ -558,6 +558,64 @@ if ($doApp) {
         Write-Host ("  已裁剪 {0} 个非中英语言资源目录" -f $removed)
     }
 
+    # ── 整理程序目录：把托管程序集收进 lib\ ────────────────────────────────
+    #  根目录只留：启动器 / 主程序 / *.json / *.pri / 原生 DLL（WinUI 运行时等），
+    #  其余托管依赖（*.dll 且在 deps.json 的 runtime 里）统一移进 lib\，
+    #  同时把 deps.json 里的路径加上 lib/ 前缀，CLR 就能从 lib\ 加载。
+    $depsPath = Join-Path $appOutDir 'VideoPresenter.deps.json'
+    if (Test-Path $depsPath) {
+        try {
+            $deps = Get-Content $depsPath -Raw | ConvertFrom-Json -AsHashtable
+            $managed = New-Object System.Collections.Generic.HashSet[string]([StringComparer]::OrdinalIgnoreCase)
+            if ($deps.ContainsKey('targets')) {
+                foreach ($t in $deps['targets'].Values) {
+                    foreach ($lib in $t.Values) {
+                        if ($lib -is [System.Collections.IDictionary] -and $lib.ContainsKey('runtime')) {
+                            foreach ($k in $lib['runtime'].Keys) { [void]$managed.Add((Split-Path $k -Leaf)) }
+                        }
+                    }
+                }
+            }
+            $keep = @('VideoPresenter.dll','VideoPresenter.Shared.dll')
+            $libDir = Join-Path $appOutDir 'lib'
+            $moved = New-Object System.Collections.Generic.List[string]
+            foreach ($name in $managed) {
+                if ($keep -contains $name) { continue }
+                $src = Join-Path $appOutDir $name
+                if (-not (Test-Path $src -PathType Leaf)) { continue }
+                [void](New-Item -ItemType Directory -Path $libDir -Force)
+                Move-Item $src (Join-Path $libDir $name) -Force
+                [void]$moved.Add($name)
+            }
+            # 改写 deps.json 中的托管程序集路径
+            if ($moved.Count -gt 0) {
+                $movedSet = New-Object System.Collections.Generic.HashSet[string]($moved, [StringComparer]::OrdinalIgnoreCase)
+                if ($deps.ContainsKey('targets')) {
+                    foreach ($t in $deps['targets'].Values) {
+                        foreach ($lib in $t.Values) {
+                            if ($lib -is [System.Collections.IDictionary] -and $lib.ContainsKey('runtime')) {
+                                $rt = $lib['runtime']
+                                $keys = @($rt.Keys)
+                                foreach ($k in $keys) {
+                                    $leaf = Split-Path $k -Leaf
+                                    if ($movedSet.Contains($leaf)) {
+                                        $val = $rt[$k]
+                                        $rt.Remove($k)
+                                        $rt["lib/$leaf"] = $val
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                $deps | ConvertTo-Json -Depth 32 | Set-Content $depsPath -Encoding utf8
+                Write-Host ("  已整理 {0} 个托管程序集到 lib/" -f $moved.Count) -ForegroundColor Green
+            }
+        }
+        catch {
+            Write-Warning "  整理程序目录失败：$($_.Exception.Message)"
+        }
+    }
     $files = Get-ChildItem $appOutDir -Recurse -File
     $sizeMb = [Math]::Round(($files | Measure-Object -Property Length -Sum).Sum / 1MB, 1)
     Write-Host ''

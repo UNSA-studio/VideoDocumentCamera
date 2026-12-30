@@ -77,7 +77,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     private TaskCompletionSource<bool>? _captureCompletion;
     public Func<Task>? BeforeCameraChangeAsync { get; set; }
     private CancellationTokenSource? _switchCts;
-    private bool _isRightPanelOpen = true;
+    private bool _isRightPanelOpen = false;
     private bool _isComparing;
     private bool _isAnnotating;
     private bool _isTopmost;
@@ -327,17 +327,17 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     public ObservableCollection<FeatureStatus> Features { get; } = new()
     {
         new() { Icon = "✅", Name = "拍照",       Detail = "全局快捷键 Ctrl+Alt+P，PNG 无损保存到「图片\\视频展台」" },
-        new() { Icon = "✅", Name = "连拍",       Detail = "连续抓拍 3 张（间隔约 130 ms）" },
+        new() { Icon = "✅", Name = "连拍",       Detail = "按配置连拍" },
         new() { Icon = "✅", Name = "素材管理",   Detail = "右侧栏：缩略图、删除、清空、打开文件夹" },
         new() { Icon = "✅", Name = "全屏",       Detail = "Esc / F11 切换；全局快捷键 Ctrl+Alt+F" },
         new() { Icon = "✅", Name = "窗口置顶",   Detail = "命令栏「置顶」按钮" },
-        new() { Icon = "✅", Name = "跟随系统配色", Detail = "深浅色与系统强调色自动同步，程序不提供主题开关" },
+        new() { Icon = "✅", Name = "跟随系统配色", Detail = "深浅色与系统强调色自动同步" },
         new() { Icon = "✅", Name = "设备热插拔", Detail = "命令栏「刷新」按钮重新扫描设备" },
 
-        new() { Icon = "✅", Name = "批注",       Detail = "鼠标 / 触摸 / 手写笔均可；5 色 + 粗细可调；橡皮按笔删除；撤销 / 清空；✔ 截图会包含批注" },
+        new() { Icon = "✅", Name = "批注",       Detail = "鼠标 / 触摸 / 手写笔；5 色 + 粗细可调；撤销 / 清空" },
         new() { Icon = "✅", Name = "旋转",       Detail = "顺时针 90° 循环" },
         new() { Icon = "✅", Name = "对比",       Detail = "左侧为选中素材、右侧为实时画面，并排查看" },
-        new() { Icon = "✅", Name = "OCR",        Detail = "识别画面文字，结果可复制（需系统装有中文 OCR 语言包）" },
+        new() { Icon = "✅", Name = "OCR",        Detail = "识别画面文字，结果可复制" },
         new() { Icon = "✅", Name = "录像",       Detail = "录制为 MP4（H.264，系统自带编码器），保存到「图片\\视频展台\\录像」" },
     };
 
@@ -362,7 +362,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         if (still is null)
         {
             Services.WinRtCameraService.Log("[VP] 扫描失败：拿不到当前帧");
-            StatusText = "扫描失败：当前没有可用画面";
+            StatusText = "无可用画面";
             return;
         }
 
@@ -512,7 +512,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         _switchCts = cancellation;
         IsSwitching = true;   // 过渡期：抑制"未连接"引导层
         IsPreviewing = false;
-        StatusText = "正在连接：" + device.Name + "（界面仍可操作）";
+        StatusText = "正在连接：" + device.Name;
         try
         {
             if (BeforeCameraChangeAsync is not null) await BeforeCameraChangeAsync();
@@ -613,21 +613,106 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         return _camera.GrabStill();
     }
 
+    /// <summary>连拍时的顶部提示（空串则隐藏）。</summary>
+    private string _burstHint = string.Empty;
+    public string BurstHint
+    {
+        get => _burstHint;
+        private set
+        {
+            if (!SetProperty(ref _burstHint, value)) return;
+            OnPropertyChanged(nameof(BurstHintVisibility));
+        }
+    }
+    public Visibility BurstHintVisibility
+        => string.IsNullOrEmpty(_burstHint) ? Visibility.Collapsed : Visibility.Visible;
+
+    /// <summary>模糊度阈值：拉普拉斯方差低于此值视为没对上焦。</summary>
+    private const double FocusBlurThreshold = 45.0;
+
     private async Task BurstCaptureAsync()
     {
-        int count = (int)Settings.BurstCount;   // 张数由设置决定（2~9）
+        int count = Math.Max(1, (int)Math.Round(Settings.BurstCount));
+        int intervalMs = Math.Max(0, Settings.BurstIntervalMs);
+        bool focusGuard = Settings.BurstFocusGuard;
         int succeeded = 0;
 
         for (int i = 0; i < count; i++)
         {
             if (_shuttingDown) break;
+
+            while (focusGuard && !_shuttingDown)
+            {
+                double? blur = await MeasureBlurAsync();
+                if (blur is null || blur.Value >= FocusBlurThreshold) break;
+                BurstHint = "画面对焦验证失败，重计时";
+                StatusText = "画面对焦验证失败，重计时";
+                Services.WinRtCameraService.Log($"[VP] 连拍对焦保护：模糊度 {blur.Value:F1} < {FocusBlurThreshold:F1}，拒拍并重计时");
+                await Task.Delay(Math.Max(120, intervalMs));
+            }
+            BurstHint = string.Empty;
+            if (_shuttingDown) break;
+
             if (!string.IsNullOrEmpty(await SaveCurrentFrameAsync())) succeeded++;
-            await Task.Delay(130);
+            if (i < count - 1) await Task.Delay(intervalMs);
         }
+
+        BurstHint = string.Empty;
         // 报告真实成功数：中间有帧拿不到时，"N 张"会骗用户以为全存上了
         StatusText = succeeded == count
             ? $"连拍完成（{count} 张）"
-            : $"连拍结束：成功 {succeeded}/{count} 张";
+            : $"连拍：{succeeded}/{count} 张";
+    }
+
+    /// <summary>取当前帧估算模糊度：拉普拉斯响应的方差（无可用帧时返回 null）。</summary>
+    private async Task<double?> MeasureBlurAsync()
+    {
+        try
+        {
+            using var frame = await AcquireFrameAsync();
+            if (frame is null) return null;
+            using var bgra = SoftwareBitmap.Convert(frame, BitmapPixelFormat.Bgra8, BitmapAlphaMode.Premultiplied);
+            byte[] pixels = Services.BitmapPixels.ReadBgra(bgra);
+            int w = bgra.PixelWidth, h = bgra.PixelHeight;
+            if (w < 8 || h < 8) return null;
+
+            // 下采样到最多 160 宽：够判模糊，也省时间
+            int step = Math.Max(1, w / 160);
+            int gw = 0;
+            for (int x = 0; x < w; x += step) gw++;
+            int gh = 0;
+            for (int y = 0; y < h; y += step) gh++;
+            if (gw < 3 || gh < 3) return null;
+
+            var gray = new double[gw * gh];
+            int gi = 0;
+            for (int y = 0; y < h; y += step)
+                for (int x = 0; x < w; x += step)
+                {
+                    int idx = (y * w + x) * 4;
+                    gray[gi++] = 0.114 * pixels[idx] + 0.587 * pixels[idx + 1] + 0.299 * pixels[idx + 2];
+                }
+
+            double sum = 0, sumSq = 0;
+            int n = 0;
+            for (int y = 1; y < gh - 1; y++)
+                for (int x = 1; x < gw - 1; x++)
+                {
+                    double lap = gray[(y - 1) * gw + x] + gray[(y + 1) * gw + x]
+                               + gray[y * gw + x - 1] + gray[y * gw + x + 1] - 4 * gray[y * gw + x];
+                    sum += lap;
+                    sumSq += lap * lap;
+                    n++;
+                }
+            if (n == 0) return null;
+            double mean = sum / n;
+            return sumSq / n - mean * mean;
+        }
+        catch (Exception ex)
+        {
+            AppLog.Error("MeasureBlur", ex);
+            return null;
+        }
     }
 
     private async Task<string> SaveCurrentFrameAsync()
@@ -637,7 +722,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         if (still is null)
         {
             Services.WinRtCameraService.Log("[VP] 拍照失败：拿不到当前帧（GrabStill 返回 null）");
-            StatusText = "拍照失败：当前没有可用画面";
+            StatusText = "无可用画面";
             return string.Empty;
         }
 
@@ -758,7 +843,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
                 try { await incompleteFile.DeleteAsync(StorageDeleteOption.PermanentDelete); }
                 catch (Exception cleanup) { AppLog.Error("Remove incomplete photo", cleanup); }
             }
-            StatusText = $"保存失败：{ex.Message}";
+            StatusText = $"保存失败";
             AppLog.Write($"[VP] 保存照片失败：{ex}");
             Services.WinRtCameraService.Log($"[VP] 保存失败：{ex}");
             return string.Empty;
@@ -777,7 +862,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         catch (Exception ex)
         {
             AppLog.Write($"[VP] 删除文件失败：{ex}");
-            StatusText = $"删除失败：{ex.Message}";
+            StatusText = $"删除失败";
             return;
         }
 
@@ -809,7 +894,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         OnPropertyChanged(nameof(SnapshotCount));
         OnPropertyChanged(nameof(SnapshotCountText));
         (ClearSnapshotsCommand as RelayCommand)?.RaiseCanExecuteChanged();
-        StatusText = failed == 0 ? "已清空素材" : $"有 {failed} 个素材删除失败，已保留在列表中";
+        StatusText = failed == 0 ? "已清空素材" : $"{failed} 个素材未删除";
     }
 
     private void OpenSnapshotFolder()

@@ -121,28 +121,12 @@
                     <FontIcon Glyph="&#xE72C;" FontSize="14"/>
                 </Button>
 
-                <Border Width="1" Height="20"
-                        Background="{ThemeResource DividerStrokeColorDefaultBrush}"
-                        Margin="4,0"/>
-
-                <!-- 主操作：拍照（使用系统强调色） -->
-                <Button Command="{x:Bind Vm.CaptureCommand}"
-                        Style="{StaticResource AccentButtonStyle}"
-                        ToolTipService.ToolTip="拍照（Ctrl+Alt+P）">
-                    <StackPanel Orientation="Horizontal" Spacing="8">
-                        <FontIcon Glyph="&#xE722;" FontSize="14"/>
-                        <TextBlock Text="拍照"/>
-                    </StackPanel>
+                <Button Command="{x:Bind Vm.TogglePreviewCommand}"
+                        Background="Transparent" BorderThickness="0"
+                        MinWidth="40" MinHeight="40" Padding="8"
+                        ToolTipService.ToolTip="暂停 / 继续预览">
+                    <FontIcon Glyph="&#xE768;" FontSize="14"/>
                 </Button>
-
-                <Button Command="{x:Bind Vm.BurstCaptureCommand}">
-                    <StackPanel Orientation="Horizontal" Spacing="8">
-                        <FontIcon Glyph="&#xE945;" FontSize="14"/>
-                        <TextBlock Text="连拍"/>
-                    </StackPanel>
-                </Button>
-
-                <Button Command="{x:Bind Vm.TogglePreviewCommand}" Content="暂停 / 继续"/>
             </StackPanel>
 
             <!-- 右侧：视图模式 -->
@@ -150,22 +134,6 @@
                         Spacing="8"
                         HorizontalAlignment="Right"
                         VerticalAlignment="Center">
-
-                <ToggleButton IsChecked="{x:Bind Vm.IsComparing, Mode=TwoWay}"
-                              ToolTipService.ToolTip="对比：左侧选中素材，右侧实时画面">
-                    <StackPanel Orientation="Horizontal" Spacing="8">
-                        <FontIcon Glyph="&#xE8A9;" FontSize="13"/>
-                        <TextBlock Text="对比"/>
-                    </StackPanel>
-                </ToggleButton>
-
-                <ToggleButton IsChecked="{x:Bind Vm.IsAnnotating, Mode=TwoWay}"
-                              ToolTipService.ToolTip="批注：在画面上圈画">
-                    <StackPanel Orientation="Horizontal" Spacing="8">
-                        <FontIcon Glyph="&#xE70F;" FontSize="13"/>
-                        <TextBlock Text="批注"/>
-                    </StackPanel>
-                </ToggleButton>
 
                 <ToggleButton IsChecked="{x:Bind Vm.IsTopmost, Mode=TwoWay}"
                               ToolTipService.ToolTip="窗口置顶">
@@ -224,7 +192,7 @@
                 未使用的行列尺寸为 0，所以工具栏只会出现在一个位置。
             -->
             <Grid.ColumnDefinitions>
-                <ColumnDefinition x:Name="ToolColLeft" Width="76"/>
+                <ColumnDefinition x:Name="ToolColLeft" Width="84"/>
                 <ColumnDefinition Width="*"/>
 
                 <ColumnDefinition x:Name="ToolColRight" Width="0"/>
@@ -242,27 +210,11 @@
             <!-- ③-A 竖排 / 横排工具条（停靠位置由设置决定） -->
             <Border x:Name="ToolBar"
                     Grid.Column="0"
-                    Background="{ThemeResource LayerFillColorDefaultBrush}">
-                <!--
-                    ══════════ 结构：可滚动的主区 + 常驻的底部 ══════════
-
-                    ⚠ 这里修的是一个真实死锁（2026-12-09 评审发现）：
-
-                      旧实现是一个 StackPanel 装 14 个按钮，总高约 890px。
-                      在 1366×768 的一体机上内容区只有 678px，会被裁掉 212px ——
-                      而最先被裁掉的正是排在最后的「设置」。
-                      「设置」偏偏是唯一能改工具栏位置的地方：
-                      用户想改用底部/右侧布局来解决裁切，
-                      但那个按钮已经不在屏幕上了。想修问题必须先点到修问题的按钮，
-                      这就是死锁。
-
-                      现在把工具栏拆成两段：
-                        · 主区（Row 0，*）   放功能按钮，内容超出时【可以滚动】
-                        · 常驻区（Row 2，Auto） 永远放「设置」，不论分辨率多小都点得到
-                      滚动而不是压缩：按钮尺寸不允许为了塞下而缩到触控下限以下。
-
-                    Ocr 之类低频功能仍留在主区，只是随主区一起滚动。
-                -->
+                    Margin="6"
+                    CornerRadius="32"
+                    Background="{ThemeResource AcrylicInAppFillColorDefaultBrush}"
+                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                    BorderThickness="1">
                 <Grid x:Name="ToolBarHost" Padding="0">
                     <Grid.RowDefinitions>
                         <RowDefinition Height="*"/>
@@ -276,174 +228,103 @@
                                   VerticalScrollMode="Auto"
                                   HorizontalScrollBarVisibility="Disabled"
                                   HorizontalScrollMode="Disabled">
-                        <StackPanel x:Name="ToolBarStack" Padding="6,12" Spacing="2">
+                        <StackPanel x:Name="ToolBarStack" Padding="4,10" Spacing="2">
 
-                    <Button Command="{x:Bind Vm.CaptureCommand}"
-                            Background="Transparent" BorderThickness="0"
-                            Width="64" Height="58" Padding="0" CornerRadius="4">
-                        <StackPanel Spacing="4">
-                            <FontIcon Glyph="&#xE722;" FontSize="18"/>
-                            <TextBlock Text="拍照" FontSize="12" HorizontalAlignment="Center"/>
-                        </StackPanel>
-                    </Button>
+                            <Button Command="{x:Bind Vm.CaptureCommand}"
+                                    Background="Transparent" BorderThickness="0"
+                                    Width="64" Height="58" Padding="0" CornerRadius="12"
+                                    ToolTipService.ToolTip="拍照（Ctrl+Alt+P）">
+                                <StackPanel Spacing="4">
+                                    <FontIcon Glyph="&#xE722;" FontSize="18"/>
+                                    <TextBlock Text="拍照" FontSize="12" HorizontalAlignment="Center"/>
+                                </StackPanel>
+                            </Button>
 
-                    <Button Command="{x:Bind Vm.BurstCaptureCommand}"
-                            Background="Transparent" BorderThickness="0"
-                            Width="64" Height="58" Padding="0" CornerRadius="4">
-                        <StackPanel Spacing="4">
-                            <FontIcon Glyph="&#xE945;" FontSize="18"/>
-                            <TextBlock Text="连拍" FontSize="12" HorizontalAlignment="Center"/>
-                        </StackPanel>
-                    </Button>
+                            <Button Click="BurstCapture_Click"
+                                    Background="Transparent" BorderThickness="0"
+                                    Width="64" Height="58" Padding="0" CornerRadius="12"
+                                    ToolTipService.ToolTip="连拍">
+                                <StackPanel Spacing="4">
+                                    <FontIcon Glyph="&#xE945;" FontSize="18"/>
+                                    <TextBlock Text="连拍" FontSize="12" HorizontalAlignment="Center"/>
+                                </StackPanel>
+                            </Button>
 
-                    <Button x:Name="RecordButton"
-                            Click="Record_Click"
-                            Background="Transparent" BorderThickness="0"
-                            Width="64" Height="58" Padding="0" CornerRadius="4"
-                            ToolTipService.ToolTip="录像：把画面录制为 MP4（H.264）">
-                        <StackPanel Spacing="4">
-                            <FontIcon x:Name="RecordIcon" Glyph="&#xE714;" FontSize="18"/>
-                            <TextBlock x:Name="RecordLabel" Text="录像" FontSize="12" HorizontalAlignment="Center"/>
-                        </StackPanel>
-                    </Button>
+                            <Button x:Name="RecordButton"
+                                    Click="Record_Click"
+                                    Background="Transparent" BorderThickness="0"
+                                    Width="64" Height="58" Padding="0" CornerRadius="12"
+                                    ToolTipService.ToolTip="录像：把画面录制为 MP4（H.264）">
+                                <StackPanel Spacing="4">
+                                    <FontIcon x:Name="RecordIcon" Glyph="&#xE714;" FontSize="18"/>
+                                    <TextBlock x:Name="RecordLabel" Text="录像" FontSize="12" HorizontalAlignment="Center"/>
+                                </StackPanel>
+                            </Button>
 
-                    <Border Height="1" Width="40"
-                            Background="{ThemeResource DividerStrokeColorDefaultBrush}"
-                            Margin="0,6"/>
+                            <Border Height="1" Width="40"
+                                    Background="{ThemeResource DividerStrokeColorDefaultBrush}"
+                                    Margin="0,6"/>
 
-                    <ToggleButton IsChecked="{x:Bind Vm.IsComparing, Mode=TwoWay}"
-                                  ToolTipService.ToolTip="对比：左侧选中素材，右侧实时画面"
-                                  Background="Transparent" BorderThickness="0"
-                                  Width="64" Height="58" Padding="0" CornerRadius="4">
-                        <StackPanel Spacing="4">
-                            <FontIcon Glyph="&#xE8A9;" FontSize="18"/>
-                            <TextBlock Text="对比" FontSize="12" HorizontalAlignment="Center"/>
-                        </StackPanel>
-                    </ToggleButton>
+                            <ToggleButton IsChecked="{x:Bind Vm.IsComparing, Mode=TwoWay}"
+                                          ToolTipService.ToolTip="对比：左侧选中素材，右侧实时画面"
+                                          Background="Transparent" BorderThickness="0"
+                                          Width="64" Height="58" Padding="0" CornerRadius="12">
+                                <StackPanel Spacing="4">
+                                    <FontIcon Glyph="&#xE8A9;" FontSize="18"/>
+                                    <TextBlock Text="对比" FontSize="12" HorizontalAlignment="Center"/>
+                                </StackPanel>
+                            </ToggleButton>
 
-                    <ToggleButton IsChecked="{x:Bind Vm.IsAnnotating, Mode=TwoWay}"
-                                  ToolTipService.ToolTip="批注：在画面上圈画（支持鼠标 / 触摸 / 手写笔）"
-                                  Background="Transparent" BorderThickness="0"
-                                  Width="64" Height="58" Padding="0" CornerRadius="4">
-                        <StackPanel Spacing="4">
-                            <FontIcon Glyph="&#xE70F;" FontSize="18"/>
-                            <TextBlock Text="批注" FontSize="12" HorizontalAlignment="Center"/>
-                        </StackPanel>
-                    </ToggleButton>
+                            <ToggleButton IsChecked="{x:Bind Vm.IsAnnotating, Mode=TwoWay}"
+                                          ToolTipService.ToolTip="批注：在画面上圈画（支持鼠标 / 触摸 / 手写笔）"
+                                          Background="Transparent" BorderThickness="0"
+                                          Width="64" Height="58" Padding="0" CornerRadius="12">
+                                <StackPanel Spacing="4">
+                                    <FontIcon Glyph="&#xE70F;" FontSize="18"/>
+                                    <TextBlock Text="批注" FontSize="12" HorizontalAlignment="Center"/>
+                                </StackPanel>
+                            </ToggleButton>
 
-                    <Button Click="Ocr_Click"
-                            Background="Transparent" BorderThickness="0"
-                            Width="64" Height="58" Padding="0" CornerRadius="4"
-                            ToolTipService.ToolTip="OCR：识别画面中的文字（结果可复制）">
-                        <StackPanel Spacing="4">
-                            <FontIcon Glyph="&#xE8A5;" FontSize="18"/>
-                            <TextBlock Text="OCR" FontSize="12" HorizontalAlignment="Center"/>
-                        </StackPanel>
-                    </Button>
-
-                    <Button Click="Rotate_Click"
-                            Background="Transparent" BorderThickness="0"
-                            Width="64" Height="58" Padding="0" CornerRadius="4"
-                            ToolTipService.ToolTip="顺时针旋转 90°（0° → 90° → 180° → 270°）">
-                        <StackPanel Spacing="4">
-                            <FontIcon Glyph="&#xE7AD;" FontSize="18"/>
-                            <TextBlock Text="旋转" FontSize="12" HorizontalAlignment="Center"/>
-                        </StackPanel>
-                    </Button>
-                    <!--
-                        下面四个是「开关型」动作，统一用 ToggleButton：
-                        镜像是三态循环，冻结/黑屏/聚光是纯开关。
-
-                        为什么换成 ToggleButton 而不是继续用 Button + 改图标：
-                        冻结、黑屏、聚光开启后，画面本身会变（定格 / 全黑 / 只剩一圈亮），
-                        这时候老师最需要知道的是「现在是不是开着」。
-                        普通 Button 激活后外观毫无变化，只能靠逐字读标签，
-                        在黑屏那种全黑环境下尤其难分辨。
-                        ToggleButton 有系统提供的选中态（背景填充 + 强调色描边），
-                        与顶栏的「对比」「批注」是同一套控件语法 —— 一致性也顺带解决。
-                    -->
-                    <ToggleButton Click="Mirror_Click"
-                                  Background="Transparent" BorderThickness="0"
-                                  Width="64" Height="58" Padding="0" CornerRadius="4"
-                                  ToolTipService.ToolTip="镜像翻转（左右 / 上下 / 关）">
-                        <StackPanel Spacing="4">
-                            <FontIcon x:Name="MirrorIcon" Glyph="&#xE8AB;" FontSize="18"/>
-                            <TextBlock x:Name="MirrorLabel" Text="镜像" FontSize="12" HorizontalAlignment="Center"/>
-                        </StackPanel>
-                    </ToggleButton>
-                    <ToggleButton Click="Freeze_Click"
-                                  Background="Transparent" BorderThickness="0"
-                                  Width="64" Height="58" Padding="0" CornerRadius="4"
-                                  ToolTipService.ToolTip="冻结画面：定格当前这一帧，方便讲解">
-                        <StackPanel Spacing="4">
-                            <FontIcon x:Name="FreezeIcon" Glyph="&#xE769;" FontSize="18"/>
-                            <TextBlock x:Name="FreezeLabel" Text="冻结" FontSize="12" HorizontalAlignment="Center"/>
-                        </StackPanel>
-                    </ToggleButton>
-                    <ToggleButton Click="Blackout_Click"
-                                  Background="Transparent" BorderThickness="0"
-                                  Width="64" Height="58" Padding="0" CornerRadius="4"
-                                  ToolTipService.ToolTip="黑屏：暂时遮住画面，学生先别看书">
-                        <StackPanel Spacing="4">
-                            <FontIcon x:Name="BlackoutIcon" Glyph="&#xE7B3;" FontSize="18"/>
-                            <TextBlock x:Name="BlackoutLabel" Text="黑屏" FontSize="12" HorizontalAlignment="Center"/>
-                        </StackPanel>
-                    </ToggleButton>
-                    <ToggleButton Click="Spotlight_Click"
-                                  Background="Transparent" BorderThickness="0"
-                                  Width="64" Height="58" Padding="0" CornerRadius="4"
-                                  ToolTipService.ToolTip="聚光灯：压暗画面，只突出中间一块（滚轮调大小）">
-                        <StackPanel Spacing="4">
-                            <FontIcon x:Name="SpotlightIcon" Glyph="&#xE7B9;" FontSize="18"/>
-                            <TextBlock x:Name="SpotlightLabel" Text="聚光" FontSize="12" HorizontalAlignment="Center"/>
-                        </StackPanel>
-                    </ToggleButton>
-                    <Border Height="1" Width="40"
-                            Background="{ThemeResource DividerStrokeColorDefaultBrush}"
-                            Margin="0,6"/>
-
-                    <Button Command="{x:Bind Vm.ScanCommand}"
-                            Background="Transparent" BorderThickness="0"
-                            Width="64" Height="58" Padding="0" CornerRadius="4"
-                            ToolTipService.ToolTip="扫描：基础自动裁边（不含透视校正）">
-                        <StackPanel Spacing="4">
-                            <FontIcon Glyph="&#xE8FE;" FontSize="18"/>
-                            <TextBlock Text="扫描" FontSize="12" HorizontalAlignment="Center"/>
-                        </StackPanel>
-                    </Button>
-
-                    <Button Click="ExitApp_Click"
-                            Background="Transparent" BorderThickness="0"
-                            Width="64" Height="58" Padding="0" CornerRadius="4"
-                            ToolTipService.ToolTip="退出视频展台">
-                        <StackPanel Spacing="4">
-                            <FontIcon Glyph="&#xE8BB;" FontSize="18"/>
-                            <TextBlock Text="退出" FontSize="12" HorizontalAlignment="Center"/>
-                        </StackPanel>
-                    </Button>
+                            <!-- 不常用的功能收进「更多」，不在主工具栏摊开 -->
+                            <Button
+                                    Background="Transparent" BorderThickness="0"
+                                    Width="64" Height="58" Padding="0" CornerRadius="12"
+                                    ToolTipService.ToolTip="更多功能">
+                                <StackPanel Spacing="4">
+                                    <FontIcon Glyph="&#xE712;" FontSize="18"/>
+                                    <TextBlock Text="更多" FontSize="12" HorizontalAlignment="Center"/>
+                                </StackPanel>
+                                <Button.Flyout>
+                                    <MenuFlyout x:Name="MoreMenu">
+                                        <MenuFlyoutItem Text="OCR 文字识别" Click="Ocr_Click">
+                                            <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE8A5;"/></MenuFlyoutItem.Icon>
+                                        </MenuFlyoutItem>
+                                        <MenuFlyoutItem Text="旋转 90°" Click="Rotate_Click">
+                                            <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE7AD;"/></MenuFlyoutItem.Icon>
+                                        </MenuFlyoutItem>
+                                        <MenuFlyoutItem Text="扫描（自动裁边）" Click="Scan_Click">
+                                            <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE8FE;"/></MenuFlyoutItem.Icon>
+                                        </MenuFlyoutItem>
+                                        <MenuFlyoutSeparator/>
+                                        <MenuFlyoutItem x:Name="FreezeMenuItem" Text="冻结画面" Click="Freeze_Click"/>
+                                        <MenuFlyoutItem Text="退出视频展台" Click="ExitApp_Click"/>
+                                    </MenuFlyout>
+                                </Button.Flyout>
+                            </Button>
                         </StackPanel>
                     </ScrollViewer>
 
-                    <!--
-                        ══════════ 常驻区（Row 2）══════════
-                        「设置」永远在这里，不参与滚动。
-
-                        为什么不放进上面那个 StackPanel：
-                        它对这台机器来说是不可或缺的逃生口 —— 分辨率不够、
-                        工具栏位置需要换、或者界面出了问题，全靠它进去调整。
-                        一个"能让用户自救"的入口，不允许被滚动条藏起来。
-                    -->
                     <Border Grid.Row="2"
                             BorderThickness="0,1,0,0"
                             BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}"
-                            Padding="6,6,6,8">
+                            Padding="4,6,4,8">
                         <Button x:Name="SettingsButton"
                                 Click="OpenSettings_Click"
                                 Background="Transparent" BorderThickness="0"
                                 HorizontalAlignment="Stretch"
                                 MinHeight="48"
-                                CornerRadius="4"
-                                ToolTipService.ToolTip="设置：工具栏位置、功能状态、诊断、关于">
+                                CornerRadius="12"
+                                ToolTipService.ToolTip="设置">
                             <StackPanel Spacing="4" HorizontalAlignment="Center">
                                 <FontIcon Glyph="&#xE713;" FontSize="18"/>
                                 <TextBlock Text="设置" FontSize="12" HorizontalAlignment="Center"/>
@@ -453,7 +334,8 @@
                 </Grid>
             </Border>
             <!-- ③-B 中央实时画面 -->
-<Grid x:Name="PreviewContainer" Grid.Row="1" Grid.Column="1" Background="Black"
+            <Grid Grid.Row="1" Grid.Column="1">
+            <Grid x:Name="PreviewContainer" Background="Black"
               ManipulationMode="Scale,TranslateX,TranslateY"
               ManipulationStarted="Preview_ManipulationStarted"
               ManipulationDelta="Preview_ManipulationDelta"
@@ -495,7 +377,6 @@
                         </TransformGroup>
                     </Image.RenderTransform>
                 </Image>
-                <!-- 黑屏层与聚光灯层在批注层【之后】声明，见下方 -->
 
                 <!--
                     ══════════ 批注层 ══════════
@@ -534,40 +415,6 @@
                         PointerMoved="AnnotationCanvas_PointerMoved"
                         PointerReleased="AnnotationCanvas_PointerReleased"
                         PointerCanceled="AnnotationCanvas_PointerReleased"/>
-                <!--
-                    ══════════ 黑屏层 ══════════
-                    讲课时需要"先别看屏幕"时用（希沃叫「黑屏」）。
-                    纯黑 + IsHitTestVisible=False，绝不挡交互；
-                    只盖住画面区域，工具栏与状态栏仍然可见，
-                    否则老师没法把黑屏关掉。
-
-                    ⚠ 顺序很关键：必须叠在 AnnotationCanvas【之后】。
-                    XAML 里后声明的元素在上面。黑屏若压在批注下面，
-                    批注的笔迹会浮在黑屏之上 —— 黑屏就成了"黑底白字"，
-                    不是用户要的"屏幕关闭"。
-                -->
-                <Border x:Name="BlackoutLayer"
-                        Background="Black"
-                        Visibility="Collapsed"
-                        IsHitTestVisible="False"/>
-                <!--
-                    ══════════ 聚光灯 / 遮罩层 ══════════
-                    压暗整个画面，只留一个圆形亮区（可拖动、可调大小），
-                    用来把注意力钉在某一行字、某个公式上。
-
-                    同样必须叠在批注层之上：聚光灯的语义是"除了这里都别看"，
-                    底下的批注也该跟着变暗。IsHitTestVisible=False 保证
-                    批注照旧能画（聚光灯只是视觉层，不抢事件）。
-                -->
-                <Canvas x:Name="SpotlightLayer"
-                        Visibility="Collapsed"
-                        IsHitTestVisible="False">
-                    <Path x:Name="SpotlightMask" Fill="#B0000000"/>
-                    <Ellipse x:Name="SpotlightRing"
-                             Stroke="#FFFFFF" StrokeThickness="2"
-                             Fill="Transparent"/>
-                </Canvas>
-
                 <!-- ══════════ 批注工具栏（批注模式下浮现）══════════ -->
                 <Border x:Name="AnnotationToolbar"
                         Visibility="Collapsed"
@@ -724,7 +571,7 @@
                                    HorizontalAlignment="Center"
                                    Foreground="{ThemeResource TextFillColorPrimaryBrush}"/>
 
-                        <TextBlock Text="在顶部选择设备即可开始预览；若无设备，请检查 USB 连接与驱动"
+                        <TextBlock Text="选择设备开始预览"
                                    Style="{StaticResource CaptionTextBlockStyle}"
                                    HorizontalAlignment="Center"
                                    TextAlignment="Center"
@@ -752,11 +599,27 @@
                 </Border>
             </Grid>
 
+            <!-- 连拍顶部提示（不在预览容器内，不会随缩放变形） -->
+            <Border x:Name="BurstHintBar"
+                    HorizontalAlignment="Center"
+                    VerticalAlignment="Top"
+                    Margin="0,16,0,0"
+                    Padding="16,8"
+                    CornerRadius="16"
+                    Background="{ThemeResource AccentFillColorDefaultBrush}"
+                    Visibility="{x:Bind Vm.BurstHintVisibility, Mode=OneWay}">
+                <TextBlock Text="{x:Bind Vm.BurstHint, Mode=OneWay}"
+                           FontSize="13"
+                           Foreground="{ThemeResource TextOnAccentFillColorPrimaryBrush}"/>
+            </Border>
+            </Grid>
+
             <!-- ③-C 右侧素材栏 -->
             <Border x:Name="RightPanel"
                     Grid.Row="1"
                     Grid.Column="3"
-                    Width="252"
+                    Width="0"
+                    Visibility="Collapsed"
                     Background="{ThemeResource LayerFillColorDefaultBrush}">
                 <Grid>
                     <Grid.RowDefinitions>
@@ -1090,8 +953,8 @@
                     <!-- ④ 快捷键 -->
                     <StackPanel Spacing="4">
                         <TextBlock Text="快捷键" Style="{StaticResource BodyStrongTextBlockStyle}"/>
-                        <TextBlock Text="Ctrl+Alt+P　　拍照（全局，窗口无焦点也生效）" FontSize="12"/>
-                        <TextBlock Text="Ctrl+Alt+F　　复位画面缩放（全局）" FontSize="12"/>
+                        <TextBlock Text="Ctrl+Alt+P　　拍照" FontSize="12"/>
+                        <TextBlock Text="Ctrl+Alt+F　　复位缩放" FontSize="12"/>
                         <TextBlock Text="滚轮 / 双指捏合　　缩放画面；拖动　　平移；双击 / Esc　　复位" FontSize="12"/>
                     </StackPanel>
 
@@ -1148,7 +1011,7 @@
                                 Minimum="6" Maximum="60" StepFrequency="1"
                                 Value="{x:Bind Vm.Settings.EraserThickness, Mode=TwoWay}"/>
 
-                        <TextBlock Text="橡皮擦为局部擦除：擦到哪里，哪一段笔迹消失（不是整笔删除）。"
+                        <TextBlock Text="橡皮擦为局部擦除"
                                    FontSize="11"
                                    TextWrapping="Wrap"
                                    Foreground="{ThemeResource TextFillColorTertiaryBrush}"/>

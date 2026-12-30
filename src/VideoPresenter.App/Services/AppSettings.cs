@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+﻿// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Required Notice: Copyright (C) 2026 UNSA Studio
 //
 // 本文件属于视频展台（VideoPresenter）。分发时请随文件一并提供许可条款：
@@ -237,15 +237,74 @@ public sealed class AppSettings : ObservableObject, IDisposable
     }
 
     private double _burstCount = 3;
-    /// <summary>连拍张数（2~9）。用 double 是因为 Slider.Value 是 double，x:Bind 不做隐式转换。</summary>
+    /// <summary>连拍张数（1~99）。用 double 是因为 Slider.Value 是 double，x:Bind 不做隐式转换。</summary>
     public double BurstCount
     {
         get => _burstCount;
         set
         {
-            double v = Math.Clamp(Math.Round(value), 2, 9);
+            double v = Math.Clamp(Math.Round(value), 1, 99);
             if (SetProperty(ref _burstCount, v)) ScheduleSave();
         }
+    }
+
+    private bool _burstConfigured = false;
+    /// <summary>老师是否已经填过连拍配置。没填过时首次点连拍先弹配置窗口。</summary>
+    public bool BurstConfigured
+    {
+        get => _burstConfigured;
+        set { if (SetProperty(ref _burstConfigured, value)) ScheduleSave(); }
+    }
+
+    private double _burstIntervalValue = 1;
+    /// <summary>连拍间隔数值（单位由 BurstIntervalUnit 决定，默认按秒）。</summary>
+    public double BurstIntervalValue
+    {
+        get => _burstIntervalValue;
+        set
+        {
+            double v = Math.Max(0, value);
+            if (SetProperty(ref _burstIntervalValue, v)) ScheduleSave();
+        }
+    }
+
+    private string _burstIntervalUnit = "s";
+    /// <summary>连拍间隔单位：ms / s / m。默认按秒。</summary>
+    public string BurstIntervalUnit
+    {
+        get => _burstIntervalUnit;
+        set
+        {
+            string v = value is "ms" or "m" ? value : "s";
+            if (SetProperty(ref _burstIntervalUnit, v)) ScheduleSave();
+        }
+    }
+
+    /// <summary>连拍间隔总时长（毫秒），供连拍循环使用。</summary>
+    [JsonIgnore]
+    public int BurstIntervalMs
+    {
+        get
+        {
+            double v = Math.Max(0, _burstIntervalValue);
+            double ms = _burstIntervalUnit switch
+            {
+                "ms" => v,
+                "m" => v * 60_000,
+                _ => v * 1000,
+            };
+            if (ms < 0) ms = 0;
+            if (ms > 600_000) ms = 600_000;
+            return (int)Math.Round(ms);
+        }
+    }
+
+    private bool _burstFocusGuard = true;
+    /// <summary>连拍对焦保护：画面模糊度过高时拒拍并重新计时。</summary>
+    public bool BurstFocusGuard
+    {
+        get => _burstFocusGuard;
+        set { if (SetProperty(ref _burstFocusGuard, value)) ScheduleSave(); }
     }
 
     private bool _captureSound;
@@ -294,8 +353,8 @@ public sealed class AppSettings : ObservableObject, IDisposable
 
     // ───────────────────── 界面 ─────────────────────
 
-    private bool _rightPanelOpenByDefault = true;
-    /// <summary>启动时右侧素材栏是否展开。</summary>
+    private bool _rightPanelOpenByDefault = false;
+    /// <summary>启动时右侧素材栏是否展开（默认关闭，老师需要时自己打开）。</summary>
     public bool RightPanelOpenByDefault
     {
         get => _rightPanelOpenByDefault;

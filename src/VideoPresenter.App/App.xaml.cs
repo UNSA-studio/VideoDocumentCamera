@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+﻿// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Required Notice: Copyright (C) 2026 UNSA Studio
 //
 // 本文件属于视频展台（VideoPresenter）。分发时请随文件一并提供许可条款：
@@ -24,8 +24,22 @@ public partial class App : Application
     /// <summary>主程序首帧耗时（毫秒）。</summary>
     public static long BootElapsedMs { get; private set; }
 
+    /// <summary>lib\ 目录下托管程序集的解析器（打包脚本把依赖统一收进 lib\）。</summary>
+    private static readonly string LibProbeDir = System.IO.Path.Combine(AppContext.BaseDirectory, "lib");
+
     public App()
     {
+        // 托管依赖已收进 lib\：即使 deps.json 改写失败，也能按名字从 lib 里找到。
+        System.Runtime.Loader.AssemblyLoadContext.Default.Resolving += (ctx, name) =>
+        {
+            try
+            {
+                var path = System.IO.Path.Combine(LibProbeDir, name.Name + ".dll");
+                return System.IO.File.Exists(path) ? ctx.LoadFromAssemblyPath(path) : null;
+            }
+            catch { return null; }
+        };
+
         try
         {
             AppPaths.Initialize();
