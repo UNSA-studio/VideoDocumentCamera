@@ -7,23 +7,23 @@
 
 | 文件 | 大小 |
 | --- | --- |
-| `vdc-1.0.0-x64-setup.exe` | 42.7 MB |
-| `vdc-1.0.0-x64.msi` | 48.2 MB |
+| `vdc-1.0.0-x64-setup.exe` | 42.6 MB |
+| `vdc-1.0.0-x64.msi` | 48 MB |
 
 ---
 
 * 构建时间：
-2026-12-29 16:22:02
+2026-12-30 23:59:12
  UTC
 * 源码提交：`
-ebec077e25627331fce6755cbdee64113864038f
+42856af0be40c31f2e71fabca9a21b3d4dcf6590
 `
 * 流水线：
 https://github.com
 /
 UNSA-studio/VideoDocumentCamera
 /actions/runs/
-52562044463
+52865906426
 
 > 需要历史版本或更小的分发体积，请使用 **Releases** 页面；
 > 需要便携版（解压即用）请到 Actions 的 Artifacts 下载。
