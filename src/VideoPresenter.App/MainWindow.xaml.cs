@@ -250,7 +250,7 @@ public sealed partial class MainWindow : Window
         _subclassProc = SubclassProc;
         Win32.SetWindowSubclass(_hwnd, _subclassProc, 1, UIntPtr.Zero);
 
-        // 热键 / 热插拔定时器 / 看门狗都挪到首帧之后（见下方 Idle 回合），
+        // 热键 / 热插拔定时器 / 看门狗都挪到首帧之后（见首帧之后的回合），
         // 启动路径上只留必须同步做的事。
 
         // ★ 首帧已经画完 —— 等一个低优先级回合。
@@ -263,22 +263,22 @@ public sealed partial class MainWindow : Window
             SetFullScreen(true);
             // 首帧已经出现：先把就绪信号发给启动器。
             App.ReportWindowReady(this);
-        });
 
-        // 首帧之后再做与画面无关的事（读注册表 / 移动控件 / 扫描设备），
-        // 让从启动到出画面的路径尽可能短。
-        DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Idle, () =>
-        {
-            ApplyHotKeySettings();
-            StartDeviceWatcher();
-            _watchdog = new UiWatchdog(DispatcherQueue);
-            UpdateThemeIndicator();
-            ApplyGuides();
-            ApplyStatusBarPosition();
-            ApplyToolbarPosition();
-            ApplyWindowChrome();
-            ApplyAutoStart(Vm.Settings.AutoStartWithWindows);
-            _ = Vm.BeginStartupScanAsync();
+            // 再去下一个回合做与画面无关的事（读注册表 / 移动控件 / 扫描设备），
+            // 让从启动到出画面的路径尽可能短。
+            DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+            {
+                ApplyHotKeySettings();
+                StartDeviceWatcher();
+                _watchdog = new UiWatchdog(DispatcherQueue);
+                UpdateThemeIndicator();
+                ApplyGuides();
+                ApplyStatusBarPosition();
+                ApplyToolbarPosition();
+                ApplyWindowChrome();
+                ApplyAutoStart(Vm.Settings.AutoStartWithWindows);
+                _ = Vm.BeginStartupScanAsync();
+            });
         });
     }
 
@@ -1291,7 +1291,7 @@ public sealed partial class MainWindow : Window
             PlaceholderText = "1",
             Width = 110,
         };
-        var unitBox = new ComboBox { Width = 90, SelectionMode = ListSelectionMode.Single };
+        var unitBox = new ComboBox { Width = 90 };
         unitBox.Items.Add("ms");
         unitBox.Items.Add("s");
         unitBox.Items.Add("m");
