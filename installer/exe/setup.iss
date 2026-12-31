@@ -1,4 +1,4 @@
-; ============================================================================
+﻿; ============================================================================
 ;  视频展台 · EXE 安装包脚本（Inno Setup 6）
 ;  开发商 / 发布者：UNSA Studio
 ;
@@ -37,6 +37,15 @@
   #define MyAppExeName "VideoPresenter.Launcher.exe"
 #endif
 
+; 工作室统一目录：C:\\Program Files\\UNSA-Studio\\VDC
+;  所有 UNSA Studio 的软件都装在 <父目录>\\UNSA-Studio\\<产品缩写>。
+#ifndef AppStudioFolder
+  #define AppStudioFolder "UNSA-Studio"
+#endif
+#ifndef AppDirName
+  #define AppDirName "VDC"
+#endif
+
 [Setup]
 ; AppId 一旦发布不可更改，否则会被视为另一个产品。
 ; 这里刻意【不写花括号】—— Inno 里 { 是常量起始符，{{ 表示字面 {，
@@ -58,11 +67,13 @@ AppUpdatesURL={#MyAppURL}
 ;  RTF 里中文以 \u<码点>? 转义并声明 \ansicpg936，任何系统都能正确显示。
 LicenseFile=..\EULA.rtf
 
-; 安装目录：C:\Program Files\UNSA Studio\vdc\
-;  vdc = VideoDocumentCamera 缩写（与安装包文件名一致），纯 ASCII。
+; 安装目录：C:\Program Files\UNSA-Studio\VDC
+;  UNSA-Studio = 工作室统一目录；VDC = VideoDocumentCamera 缩写，纯 ASCII。
 ;  用户可见的名称（开始菜单 / 桌面快捷方式 / 控制面板）仍然是中文「视频展台」。
-DefaultDirName={autopf}\UNSA Studio\vdc
+DefaultDirName={autopf}\{#AppStudioFolder}\{#AppDirName}
 DefaultGroupName=UNSA Studio
+AppendDefaultDirName=no
+UsePreviousAppDir=no
 DisableProgramGroupPage=yes
 AllowNoIcons=yes
 
@@ -154,3 +165,160 @@ Root: HKLM; Subkey: "Software\Microsoft\Windows\Windows Error Reporting\LocalDum
 Root: HKLM; Subkey: "Software\Microsoft\Windows\Windows Error Reporting\LocalDumps\VideoPresenter.Launcher.exe"; ValueType: expandsz; ValueName: "DumpFolder"; ValueData: "{app}\Users\Shared\CrashDumps"; Flags: uninsdeletekey
 Root: HKLM; Subkey: "Software\Microsoft\Windows\Windows Error Reporting\LocalDumps\VideoPresenter.Launcher.exe"; ValueType: dword; ValueName: "DumpType"; ValueData: "1"; Flags: uninsdeletekey
 Root: HKLM; Subkey: "Software\Microsoft\Windows\Windows Error Reporting\LocalDumps\VideoPresenter.Launcher.exe"; ValueType: dword; ValueName: "DumpCount"; ValueData: "5"; Flags: uninsdeletekey
+
+[CustomMessages]
+english.SelectParent=Select a parent folder for UNSA-Studio / VDC. You may also type a complete destination.
+chinesesimplified.SelectParent=请选择安装父目录，将自动补齐 UNSA-Studio / VDC；也可手动输入完整路径。
+
+[Code]
+function InstallationDestination(Parent: String): String;
+var
+  Name, Up: String;
+begin
+  Parent := RemoveBackslashUnlessRoot(Parent);
+  Name := ExtractFileName(Parent);
+  Up := ExtractFileDir(Parent);
+
+  // 1) 已经以 VDC 结尾：上一级必须是 UNSA-Studio（旧名 UNSA Studio / 其他则纠正）
+  if CompareText(Name, '{#AppDirName}') = 0 then
+  begin
+    if CompareText(ExtractFileName(Up), 'UNSA-Studio') = 0 then
+      Result := Parent
+    else if CompareText(ExtractFileName(Up), 'UNSA Studio') = 0 then
+      Result := AddBackslash(ExtractFileDir(Up)) + 'UNSA-Studio\{#AppDirName}'
+    else
+      Result := AddBackslash(Parent) + 'UNSA-Studio\{#AppDirName}';
+    Exit;
+  end;
+
+  // 2) 直接选了 UNSA Studio / UNSA-Studio 目录：规范成 UNSA-Studio 再追加 VDC
+  if CompareText(Name, 'UNSA Studio') = 0 then
+  begin
+    Result := AddBackslash(Up) + 'UNSA-Studio\{#AppDirName}';
+    Exit;
+  end;
+  if CompareText(Name, 'UNSA-Studio') = 0 then
+  begin
+    Result := AddBackslash(Parent) + '{#AppDirName}';
+    Exit;
+  end;
+
+  // 3) 选了旧的产品目录名 vdc：回退到上一层再按规定拼
+  if CompareText(Name, 'vdc') = 0 then
+  begin
+    if CompareText(ExtractFileName(Up), 'UNSA Studio') = 0 then
+      Result := AddBackslash(ExtractFileDir(Up)) + 'UNSA-Studio\{#AppDirName}'
+    else
+      Result := AddBackslash(Up) + 'UNSA-Studio\{#AppDirName}';
+    Exit;
+  end;
+
+  // 4) 其他任意父目录：追加 UNSA-Studio\VDC
+  Result := AddBackslash(Parent) + 'UNSA-Studio\{#AppDirName}';
+end;
+procedure SelectInstallationParent(Sender: TObject);
+var
+  Parent: String;
+begin
+  Parent := WizardDirValue;
+  if (CompareText(ExtractFileName(RemoveBackslashUnlessRoot(Parent)), '{#AppDirName}') = 0) and
+     (CompareText(ExtractFileName(ExtractFileDir(RemoveBackslashUnlessRoot(Parent))), 'UNSA-Studio') = 0) then
+    Parent := ExtractFileDir(ExtractFileDir(RemoveBackslashUnlessRoot(Parent)));
+  if BrowseForFolder(CustomMessage('SelectParent'), Parent, False) then
+    WizardForm.DirEdit.Text := InstallationDestination(Parent);
+end;
+function CopyTree(const Src, Dst: String): Boolean;
+var
+  FindRec: TFindRec;
+  SrcPath, DstPath: String;
+begin
+  Result := True;
+  if not ForceDirectories(Dst) then begin Result := False; Exit; end;
+  if FindFirst(AddBackslash(Src) + '*', FindRec) then
+  begin
+    try
+      repeat
+        if (FindRec.Name <> '.') and (FindRec.Name <> '..') then
+        begin
+          SrcPath := AddBackslash(Src) + FindRec.Name;
+          DstPath := AddBackslash(Dst) + FindRec.Name;
+          if FindRec.Attributes and FILE_ATTRIBUTE_DIRECTORY <> 0 then
+          begin
+            if not CopyTree(SrcPath, DstPath) then begin Result := False; Exit; end;
+          end
+          else
+          begin
+            if FileExists(DstPath) then DeleteFile(DstPath);
+            if not FileCopy(SrcPath, DstPath, False) then begin Result := False; Exit; end;
+          end;
+        end;
+      until not FindNext(FindRec);
+    finally
+      FindClose(FindRec);
+    end;
+  end;
+end;
+function ReadPreviousInstallDir: String;
+var
+  S: String;
+begin
+  Result := '';
+  if RegQueryStringValue(HKLM, 'SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{9C4B7A21-6E58-4D33-A1F7-2B8E5C90D6A4}_is1',
+     'InstallLocation', S) then
+    Result := RemoveBackslashUnlessRoot(S);
+end;
+function FindOldInstallDir: String;
+var
+  S: String;
+begin
+  Result := '';
+  S := ReadPreviousInstallDir;
+  if (S <> '') and (S <> ExpandConstant('{app}')) and FileExists(AddBackslash(S) + '{#MyAppExeName}') then begin Result := S; Exit; end;
+  S := ExpandConstant('{autopf}\UNSA Studio\vdc');
+  if FileExists(AddBackslash(S) + '{#MyAppExeName}') then begin Result := S; Exit; end;
+  S := ExpandConstant('{autopf}\UNSA Studio\VDC');
+  if FileExists(AddBackslash(S) + '{#MyAppExeName}') then begin Result := S; Exit; end;
+  S := ExpandConstant('{autopf}\UNSA-Studio\vdc');
+  if FileExists(AddBackslash(S) + '{#MyAppExeName}') then begin Result := S; Exit; end;
+end;
+procedure MigrateOldInstall;
+var
+  OldDir, NewDir: String;
+begin
+  OldDir := FindOldInstallDir;
+  NewDir := ExpandConstant('{app}');
+  if OldDir = '' then Exit;
+  if CompareText(OldDir, NewDir) = 0 then Exit;
+  if not DirExists(OldDir) then Exit;
+  if not CopyTree(OldDir, NewDir) then
+  begin
+    if not WizardSilent then MsgBox('旧版本迁移失败，旧目录保留。', mbError, MB_OK);
+    Exit;
+  end;
+  DelTree(OldDir, True, True, True);
+end;
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if CurStep = ssInstall then MigrateOldInstall;
+end;
+function NextButtonClick(CurPageID: Integer): Boolean;
+var
+  Norm: String;
+begin
+  Result := True;
+  if CurPageID = wpSelectDir then
+  begin
+    Norm := InstallationDestination(WizardDirValue);
+    if CompareText(Norm, WizardDirValue) <> 0 then
+      WizardForm.DirEdit.Text := Norm;
+  end;
+end;
+procedure InitializeWizard;
+begin
+  if InstallationDestination('D:\') <> 'D:\UNSA-Studio\VDC' then RaiseException('Installer path rule failed');
+  if InstallationDestination('D:\Tools') <> 'D:\Tools\UNSA-Studio\VDC' then RaiseException('Installer path rule failed');
+  if InstallationDestination('D:\UNSA-Studio') <> 'D:\UNSA-Studio\VDC' then RaiseException('Installer path rule failed');
+  if InstallationDestination('D:\UNSA-Studio\VDC') <> 'D:\UNSA-Studio\VDC' then RaiseException('Installer path rule failed');
+  Log('VDC installer destination rules passed');
+  WizardForm.DirBrowseButton.OnClick := @SelectInstallationParent;
+end

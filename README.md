@@ -1,4 +1,4 @@
-# 视频展台 VideoPresenter
+﻿# 视频展台 VideoPresenter
 
 > 开发商 / 数字签名主体：**UNSA Studio**
 > UI 风格：**WinUI 3（Windows App SDK）** —— 原生 Fluent，**配色完全跟随系统**
@@ -241,7 +241,7 @@ EULA 第 6 条明确了与源代码许可的关系：**就许可授予范围而�
 ## 8. 安装位置
 
 ```
-C:\Program Files\UNSA Studio\VideoDocumentCamera\
+C:\Program Files\UNSA-Studio\VDC\
 ```
 
 安装目录刻意使用**英文**，不是随手定的 —— MSI 在 8.3 短文件名（SFN）机制下

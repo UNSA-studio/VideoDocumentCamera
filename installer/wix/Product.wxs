@@ -1,4 +1,4 @@
-<?xml version="1.0" encoding="utf-8"?>
+﻿<?xml version="1.0" encoding="utf-8"?>
 <!--
     ============================================================================
      视频展台 · MSI 安装包定义（WiX v4）
@@ -6,7 +6,7 @@
 
      安装布局
      ────────────────────────────────────────────────────────────────────────
-       %ProgramFiles%\UNSA Studio\视频展台\
+       %ProgramFiles%\UNSA-Studio\VDC\
            VideoPresenter.Launcher.exe    ← 桌面/开始菜单快捷方式指向它
            VideoPresenter.exe
            …（self-contained 运行时）
@@ -49,9 +49,8 @@
              许可页的 RTF 由 build.ps1 从 installer/EULA.txt 自动转换生成
              （WiX 的 WixUILicenseRtf 只接受 RTF 格式）。
         -->
-        <ui:WixUI Id="WixUI_InstallDir"/>
+        <ui:WixUI Id="WixUI_Minimal"/>
         <WixVariable Id="WixUILicenseRtf" Value="$(VpEulaRtf)"/>
-        <Property Id="WIXUI_INSTALLDIR" Value="INSTALLFOLDER"/>
 
         <!-- 程序与控制面板图标 -->
         <Icon Id="VpAppIcon" SourceFile="$(VpIconPath)"/>
@@ -66,17 +65,17 @@
 
         <!-- ══════════ 目录结构 ══════════ -->
         <StandardDirectory Id="ProgramFiles64Folder">
-            <Directory Id="MANUFACTURERFOLDER" Name="UNSA Studio">
+            <Directory Id="MANUFACTURERFOLDER" Name="UNSA-Studio">
                 <!--
                     安装目录刻意使用【英文】且简短：
-                      C:\Program Files\UNSA Studio\vdc\
+                      C:\Program Files\UNSA-Studio\VDC\
 
                     · vdc = VideoDocumentCamera 的缩写（与安装包文件名一致）
                     · 纯 ASCII 路径可避开 MSI 8.3 短文件名把中文折叠成 '????' 的问题
                       （此前 ICE30 报错里实际出现过 [ProgramFiles64Folder]\i8gueiie\????\）
                     · 用户可见的显示名仍然是中文「视频展台」（快捷方式 / 控制面板）
                 -->
-                <Directory Id="INSTALLFOLDER" Name="vdc">
+                <Directory Id="INSTALLFOLDER" Name="VDC">
                     <Directory Id="VPUSERS" Name="Users">
                         <Directory Id="VPSHARED" Name="Shared">
                             <Directory Id="VPDUMPS" Name="CrashDumps"/>
@@ -87,7 +86,7 @@
         </StandardDirectory>
 
         <StandardDirectory Id="ProgramMenuFolder">
-            <Directory Id="AppMenuFolder" Name="UNSA Studio"/>
+            <Directory Id="AppMenuFolder" Name="UNSA-Studio"/>
         </StandardDirectory>
 
         <StandardDirectory Id="DesktopFolder"/>

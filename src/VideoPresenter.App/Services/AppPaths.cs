@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+﻿// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Required Notice: Copyright (C) 2026 UNSA Studio
 using System.IO;
 using System.Security.Principal;
@@ -236,6 +236,15 @@ public static class AppPaths
         string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
         if (!string.IsNullOrWhiteSpace(local))
             yield return Path.Combine(local, "UNSA Studio", "VideoDocumentCamera", "Data", "Users");
+
+        // 旧安装目录（安装路径从 Program Files\UNSA Studio\vdc 改为 UNSA-Studio\VDC 之前装过的话）
+        string programFiles = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+        if (!string.IsNullOrWhiteSpace(programFiles))
+        {
+            yield return Path.Combine(programFiles, "UNSA Studio", "vdc", "Users");
+            yield return Path.Combine(programFiles, "UNSA Studio", "VDC", "Users");
+            yield return Path.Combine(programFiles, "UNSA-Studio", "vdc", "Users");
+        }
 
         yield return Path.Combine(Path.GetTempPath(), "VideoDocumentCamera", "Users");
     }
