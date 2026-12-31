@@ -321,4 +321,4 @@ begin
   if InstallationDestination('D:\UNSA-Studio\VDC') <> 'D:\UNSA-Studio\VDC' then RaiseException('Installer path rule failed');
   Log('VDC installer destination rules passed');
   WizardForm.DirBrowseButton.OnClick := @SelectInstallationParent;
-end
+end;
