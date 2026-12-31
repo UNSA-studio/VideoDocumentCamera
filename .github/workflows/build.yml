@@ -98,6 +98,10 @@ jobs:
           exit $LASTEXITCODE
         shell: pwsh
 
+      - name: Grouped toolbar layout contracts
+        run: python build/verify_toolbar_layout.py
+        shell: pwsh
+
       - name: Camera and shutdown state contracts (simulated platform)
         run: |
           dotnet run --project tests/State.Contracts.Tests/State.Contracts.Tests.csproj -c Release 2>&1 | Tee-Object -FilePath contract-state.log

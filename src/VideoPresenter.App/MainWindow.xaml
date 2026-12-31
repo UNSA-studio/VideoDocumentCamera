@@ -8,21 +8,9 @@
      视频展台 · 主界面（WinUI 3 / Windows App SDK）
 
      · 布局参考：希沃视频展台（顶部设备栏 → 左侧竖排工具条 → 中央画面 → 右侧素材栏 → 底部状态栏）
-     · 视觉体系：系统原生 Fluent —— 全部使用 ThemeResource 系统主题资源
+     · 视觉体系：Fluent，分组浮动工具胶囊使用主题感知的应用内 Acrylic
 
-     ★ 配色说明
-       本文件中【没有任何硬编码颜色】。所有颜色都来自 WinUI 的系统主题资源：
-           ApplicationPageBackgroundThemeBrush   窗口底
-           LayerFillColorDefaultBrush            层（半透明，可透出 Mica）
-           CardBackgroundFillColorDefaultBrush   卡片 / 面板
-           TextFillColorPrimaryBrush             主文本
-           TextFillColorSecondaryBrush           次要文本
-           DividerStrokeColorDefaultBrush        分隔线
-           SolidBackgroundFillColorBaseBrush     状态栏
-           AccentFillColorDefaultBrush           强调色（= 系统强调色）
-       深浅色切换、强调色变化由 Windows 通知 WinUI 运行时自动完成，
-       用户改完系统设置，本窗口立即跟随，无需重启程序。
-
+     · 按钮文字与描边沿用系统主题；胶囊单独定义深浅色 Acrylic 与高对比度回退。
      ★ 图标
        标题栏使用 Assets\AppIcon.png（构建时由 make-icon 脚本生成）；
        各功能按钮的图标来自系统字体「Segoe Fluent Icons」（Win11 自带）。
@@ -38,6 +26,31 @@
     mc:Ignorable="d">
 
     <Grid x:Name="RootGrid" Background="Transparent">
+        <Grid.Resources>
+            <ResourceDictionary>
+                <ResourceDictionary.ThemeDictionaries>
+                    <ResourceDictionary x:Key="Default">
+                        <AcrylicBrush x:Key="ToolCapsuleBrush" TintColor="#20242B"
+                                      TintOpacity="0.52" TintLuminosityOpacity="0.38" FallbackColor="#252930"/>
+                    </ResourceDictionary>
+                    <ResourceDictionary x:Key="Light">
+                        <AcrylicBrush x:Key="ToolCapsuleBrush" TintColor="#FCFCFC"
+                                      TintOpacity="0.58" TintLuminosityOpacity="0.64" FallbackColor="#F5F5F5"/>
+                    </ResourceDictionary>
+                    <ResourceDictionary x:Key="HighContrast">
+                        <SolidColorBrush x:Key="ToolCapsuleBrush" Color="{ThemeResource SystemColorWindowColor}"/>
+                    </ResourceDictionary>
+                </ResourceDictionary.ThemeDictionaries>
+                <Style x:Key="CapsuleSurfaceStyle" TargetType="Border">
+                    <Setter Property="Background" Value="{ThemeResource ToolCapsuleBrush}"/>
+                    <Setter Property="BorderBrush" Value="{ThemeResource SurfaceStrokeColorDefaultBrush}"/>
+                    <Setter Property="BorderThickness" Value="1"/>
+                    <Setter Property="CornerRadius" Value="32"/>
+                    <Setter Property="Padding" Value="6"/>
+                </Style>
+            </ResourceDictionary>
+        </Grid.Resources>
+
 
         <!--
             键盘快捷键（窗口有焦点时生效）：
@@ -192,7 +205,7 @@
                 未使用的行列尺寸为 0，所以工具栏只会出现在一个位置。
             -->
             <Grid.ColumnDefinitions>
-                <ColumnDefinition x:Name="ToolColLeft" Width="84"/>
+                <ColumnDefinition x:Name="ToolColLeft" Width="0"/>
                 <ColumnDefinition Width="*"/>
 
                 <ColumnDefinition x:Name="ToolColRight" Width="0"/>
@@ -208,133 +221,8 @@
             </Grid.RowDefinitions>
 
             <!-- ③-A 竖排 / 横排工具条（停靠位置由设置决定） -->
-            <Border x:Name="ToolBar"
-                    Grid.Column="0"
-                    Margin="6"
-                    CornerRadius="32"
-                    Background="{ThemeResource AcrylicInAppFillColorDefaultBrush}"
-                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
-                    BorderThickness="1">
-                <Grid x:Name="ToolBarHost" Padding="0">
-                    <Grid.RowDefinitions>
-                        <RowDefinition Height="*"/>
-                        <RowDefinition Height="Auto"/>
-                        <RowDefinition Height="Auto"/>
-                    </Grid.RowDefinitions>
-
-                    <ScrollViewer x:Name="ToolBarScroll"
-                                  Grid.Row="0"
-                                  VerticalScrollBarVisibility="Auto"
-                                  VerticalScrollMode="Auto"
-                                  HorizontalScrollBarVisibility="Disabled"
-                                  HorizontalScrollMode="Disabled">
-                        <StackPanel x:Name="ToolBarStack" Padding="4,10" Spacing="2">
-
-                            <Button Command="{x:Bind Vm.CaptureCommand}"
-                                    Background="Transparent" BorderThickness="0"
-                                    Width="64" Height="58" Padding="0" CornerRadius="12"
-                                    ToolTipService.ToolTip="拍照（Ctrl+Alt+P）">
-                                <StackPanel Spacing="4">
-                                    <FontIcon Glyph="&#xE722;" FontSize="18"/>
-                                    <TextBlock Text="拍照" FontSize="12" HorizontalAlignment="Center"/>
-                                </StackPanel>
-                            </Button>
-
-                            <Button Click="BurstCapture_Click"
-                                    Background="Transparent" BorderThickness="0"
-                                    Width="64" Height="58" Padding="0" CornerRadius="12"
-                                    ToolTipService.ToolTip="连拍">
-                                <StackPanel Spacing="4">
-                                    <FontIcon Glyph="&#xE945;" FontSize="18"/>
-                                    <TextBlock Text="连拍" FontSize="12" HorizontalAlignment="Center"/>
-                                </StackPanel>
-                            </Button>
-
-                            <Button x:Name="RecordButton"
-                                    Click="Record_Click"
-                                    Background="Transparent" BorderThickness="0"
-                                    Width="64" Height="58" Padding="0" CornerRadius="12"
-                                    ToolTipService.ToolTip="录像：把画面录制为 MP4（H.264）">
-                                <StackPanel Spacing="4">
-                                    <FontIcon x:Name="RecordIcon" Glyph="&#xE714;" FontSize="18"/>
-                                    <TextBlock x:Name="RecordLabel" Text="录像" FontSize="12" HorizontalAlignment="Center"/>
-                                </StackPanel>
-                            </Button>
-
-                            <Border Height="1" Width="40"
-                                    Background="{ThemeResource DividerStrokeColorDefaultBrush}"
-                                    Margin="0,6"/>
-
-                            <ToggleButton IsChecked="{x:Bind Vm.IsComparing, Mode=TwoWay}"
-                                          ToolTipService.ToolTip="对比：左侧选中素材，右侧实时画面"
-                                          Background="Transparent" BorderThickness="0"
-                                          Width="64" Height="58" Padding="0" CornerRadius="12">
-                                <StackPanel Spacing="4">
-                                    <FontIcon Glyph="&#xE8A9;" FontSize="18"/>
-                                    <TextBlock Text="对比" FontSize="12" HorizontalAlignment="Center"/>
-                                </StackPanel>
-                            </ToggleButton>
-
-                            <ToggleButton IsChecked="{x:Bind Vm.IsAnnotating, Mode=TwoWay}"
-                                          ToolTipService.ToolTip="批注：在画面上圈画（支持鼠标 / 触摸 / 手写笔）"
-                                          Background="Transparent" BorderThickness="0"
-                                          Width="64" Height="58" Padding="0" CornerRadius="12">
-                                <StackPanel Spacing="4">
-                                    <FontIcon Glyph="&#xE70F;" FontSize="18"/>
-                                    <TextBlock Text="批注" FontSize="12" HorizontalAlignment="Center"/>
-                                </StackPanel>
-                            </ToggleButton>
-
-                            <!-- 不常用的功能收进「更多」，不在主工具栏摊开 -->
-                            <Button
-                                    Background="Transparent" BorderThickness="0"
-                                    Width="64" Height="58" Padding="0" CornerRadius="12"
-                                    ToolTipService.ToolTip="更多功能">
-                                <StackPanel Spacing="4">
-                                    <FontIcon Glyph="&#xE712;" FontSize="18"/>
-                                    <TextBlock Text="更多" FontSize="12" HorizontalAlignment="Center"/>
-                                </StackPanel>
-                                <Button.Flyout>
-                                    <MenuFlyout x:Name="MoreMenu">
-                                        <MenuFlyoutItem Text="OCR 文字识别" Click="Ocr_Click">
-                                            <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE8A5;"/></MenuFlyoutItem.Icon>
-                                        </MenuFlyoutItem>
-                                        <MenuFlyoutItem Text="旋转 90°" Click="Rotate_Click">
-                                            <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE7AD;"/></MenuFlyoutItem.Icon>
-                                        </MenuFlyoutItem>
-                                        <MenuFlyoutItem Text="扫描（自动裁边）" Click="Scan_Click">
-                                            <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE8FE;"/></MenuFlyoutItem.Icon>
-                                        </MenuFlyoutItem>
-                                        <MenuFlyoutSeparator/>
-                                        <MenuFlyoutItem x:Name="FreezeMenuItem" Text="冻结画面" Click="Freeze_Click"/>
-                                        <MenuFlyoutItem Text="退出视频展台" Click="ExitApp_Click"/>
-                                    </MenuFlyout>
-                                </Button.Flyout>
-                            </Button>
-                        </StackPanel>
-                    </ScrollViewer>
-
-                    <Border Grid.Row="2"
-                            BorderThickness="0,1,0,0"
-                            BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}"
-                            Padding="4,6,4,8">
-                        <Button x:Name="SettingsButton"
-                                Click="OpenSettings_Click"
-                                Background="Transparent" BorderThickness="0"
-                                HorizontalAlignment="Stretch"
-                                MinHeight="48"
-                                CornerRadius="12"
-                                ToolTipService.ToolTip="设置">
-                            <StackPanel Spacing="4" HorizontalAlignment="Center">
-                                <FontIcon Glyph="&#xE713;" FontSize="18"/>
-                                <TextBlock Text="设置" FontSize="12" HorizontalAlignment="Center"/>
-                            </StackPanel>
-                        </Button>
-                    </Border>
-                </Grid>
-            </Border>
             <!-- ③-B 中央实时画面 -->
-            <Grid Grid.Row="1" Grid.Column="1">
+            <Grid x:Name="PreviewViewport" Grid.Row="1" Grid.Column="1">
             <Grid x:Name="PreviewContainer" Background="Black"
               ManipulationMode="Scale,TranslateX,TranslateY"
               ManipulationStarted="Preview_ManipulationStarted"
@@ -416,95 +304,6 @@
                         PointerReleased="AnnotationCanvas_PointerReleased"
                         PointerCanceled="AnnotationCanvas_PointerReleased"/>
                 <!-- ══════════ 批注工具栏（批注模式下浮现）══════════ -->
-                <Border x:Name="AnnotationToolbar"
-                        Visibility="Collapsed"
-                        HorizontalAlignment="Center"
-                        VerticalAlignment="Bottom"
-                        Margin="0,0,0,24"
-                        Padding="10,8"
-                        CornerRadius="8"
-                        Background="{ThemeResource LayerFillColorDefaultBrush}"
-                        BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}"
-                        BorderThickness="1">
-                    <Border.Shadow>
-                        <ThemeShadow/>
-                    </Border.Shadow>
-
-                    <StackPanel Orientation="Horizontal" Spacing="12">
-
-                        <!-- 画笔 / 橡皮 -->
-                        <ToggleButton x:Name="PenButton"
-                                      IsChecked="True"
-                                      Click="PenButton_Click"
-                                      Width="36" Height="32" Padding="0"
-                                      ToolTipService.ToolTip="画笔">
-                            <FontIcon Glyph="&#xE70F;" FontSize="14"/>
-                        </ToggleButton>
-
-                        <ToggleButton x:Name="EraserButton"
-                                      Click="EraserButton_Click"
-                                      Width="36" Height="32" Padding="0"
-                                      ToolTipService.ToolTip="橡皮（点中哪一笔就删哪一笔）">
-                            <FontIcon Glyph="&#xE75C;" FontSize="14"/>
-                        </ToggleButton>
-
-                        <Border Width="1" Height="20"
-                                Background="{ThemeResource DividerStrokeColorDefaultBrush}"/>
-
-                        <!-- 颜色 -->
-                        <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                            <Button Click="AnnotationColor_Click" Tag="#FFE53935"
-                                    Width="22" Height="22" Padding="0" CornerRadius="11"
-                                    Background="#E53935" BorderThickness="1" BorderBrush="#66FFFFFF"
-                                    ToolTipService.ToolTip="红色"/>
-                            <Button Click="AnnotationColor_Click" Tag="#FFFFB300"
-                                    Width="22" Height="22" Padding="0" CornerRadius="11"
-                                    Background="#FFB300" BorderThickness="1" BorderBrush="#66FFFFFF"
-                                    ToolTipService.ToolTip="橙色"/>
-                            <Button Click="AnnotationColor_Click" Tag="#FF43A047"
-                                    Width="22" Height="22" Padding="0" CornerRadius="11"
-                                    Background="#43A047" BorderThickness="1" BorderBrush="#66FFFFFF"
-                                    ToolTipService.ToolTip="绿色"/>
-                            <Button Click="AnnotationColor_Click" Tag="#FF1E88E5"
-                                    Width="22" Height="22" Padding="0" CornerRadius="11"
-                                    Background="#1E88E5" BorderThickness="1" BorderBrush="#66FFFFFF"
-                                    ToolTipService.ToolTip="蓝色"/>
-                            <Button Click="AnnotationColor_Click" Tag="#FFFFFFFF"
-                                    Width="22" Height="22" Padding="0" CornerRadius="11"
-                                    Background="#FFFFFF" BorderThickness="1" BorderBrush="#66FFFFFF"
-                                    ToolTipService.ToolTip="白色"/>
-                        </StackPanel>
-
-                        <Border Width="1" Height="20"
-                                Background="{ThemeResource DividerStrokeColorDefaultBrush}"/>
-
-                        <!-- 粗细 -->
-                        <Slider x:Name="AnnotationThickness"
-                                Width="90"
-                                Minimum="2" Maximum="12" Value="4"
-                                StepFrequency="1"
-                                VerticalAlignment="Center"
-                                ToolTipService.ToolTip="笔迹粗细"/>
-
-                        <Border Width="1" Height="20"
-                                Background="{ThemeResource DividerStrokeColorDefaultBrush}"/>
-
-                        <Button Click="UndoAnnotation_Click"
-                                Width="36" Height="32" Padding="0"
-                                ToolTipService.ToolTip="撤销上一笔">
-                            <FontIcon Glyph="&#xE7A7;" FontSize="14"/>
-                        </Button>
-
-                        <Button Click="ClearAnnotation_Click"
-                                Width="36" Height="32" Padding="0"
-                                ToolTipService.ToolTip="清空批注">
-                            <FontIcon Glyph="&#xE74D;" FontSize="14"/>
-                        </Button>
-
-                        <Button Click="ExitAnnotation_Click" Content="退出批注"/>
-                    </StackPanel>
-                </Border>
-
                 <!--
                     ══════════ 对比层 ══════════
                     左：选中的素材（静态图）；右：实时画面。
@@ -599,6 +398,75 @@
                 </Border>
             </Grid>
 
+                <StackPanel x:Name="AnnotationToolbar" Visibility="Collapsed"
+                            Orientation="Horizontal" Spacing="10"
+                            HorizontalAlignment="Center" VerticalAlignment="Bottom"
+                            Margin="0,0,0,24">
+                    <Border Style="{StaticResource CapsuleSurfaceStyle}">
+                        <StackPanel Orientation="Horizontal" Spacing="6" MinHeight="36" VerticalAlignment="Center">
+                            <ToggleButton x:Name="PenButton"
+                                      IsChecked="True"
+                                      Click="PenButton_Click"
+                                      Width="40" Height="36" Padding="0" CornerRadius="18"
+                                      ToolTipService.ToolTip="画笔">
+                                <FontIcon Glyph="&#xE70F;" FontSize="14"/>
+                            </ToggleButton>
+                            <ToggleButton x:Name="EraserButton"
+                                      Click="EraserButton_Click"
+                                      Width="40" Height="36" Padding="0" CornerRadius="18"
+                                      ToolTipService.ToolTip="橡皮">
+                                <FontIcon Glyph="&#xE75C;" FontSize="14"/>
+                            </ToggleButton>
+                        </StackPanel>
+                    </Border>
+                    <Border Style="{StaticResource CapsuleSurfaceStyle}">
+                        <StackPanel Orientation="Horizontal" Spacing="6" MinHeight="36" VerticalAlignment="Center">
+                            <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                                <Button Click="AnnotationColor_Click" Tag="#FFE53935"
+                                    Width="22" Height="22" Padding="0" CornerRadius="11"
+                                    Background="#E53935" BorderThickness="1" BorderBrush="#66FFFFFF"
+                                    ToolTipService.ToolTip="红色"/>
+                                <Button Click="AnnotationColor_Click" Tag="#FFFFB300"
+                                    Width="22" Height="22" Padding="0" CornerRadius="11"
+                                    Background="#FFB300" BorderThickness="1" BorderBrush="#66FFFFFF"
+                                    ToolTipService.ToolTip="橙色"/>
+                                <Button Click="AnnotationColor_Click" Tag="#FF43A047"
+                                    Width="22" Height="22" Padding="0" CornerRadius="11"
+                                    Background="#43A047" BorderThickness="1" BorderBrush="#66FFFFFF"
+                                    ToolTipService.ToolTip="绿色"/>
+                                <Button Click="AnnotationColor_Click" Tag="#FF1E88E5"
+                                    Width="22" Height="22" Padding="0" CornerRadius="11"
+                                    Background="#1E88E5" BorderThickness="1" BorderBrush="#66FFFFFF"
+                                    ToolTipService.ToolTip="蓝色"/>
+                                <Button Click="AnnotationColor_Click" Tag="#FFFFFFFF"
+                                    Width="22" Height="22" Padding="0" CornerRadius="11"
+                                    Background="#FFFFFF" BorderThickness="1" BorderBrush="#66FFFFFF"
+                                    ToolTipService.ToolTip="白色"/>
+                            </StackPanel>
+                            <Slider x:Name="AnnotationThickness"
+                                Width="90"
+                                Minimum="2" Maximum="12" Value="4"
+                                StepFrequency="1"
+                                VerticalAlignment="Center"
+                                ToolTipService.ToolTip="笔迹粗细"/>
+                        </StackPanel>
+                    </Border>
+                    <Border Style="{StaticResource CapsuleSurfaceStyle}">
+                        <StackPanel Orientation="Horizontal" Spacing="6" MinHeight="36" VerticalAlignment="Center">
+                            <Button Click="UndoAnnotation_Click"
+                                Width="40" Height="36" Padding="0" CornerRadius="18"
+                                ToolTipService.ToolTip="撤销上一笔">
+                                <FontIcon Glyph="&#xE7A7;" FontSize="14"/>
+                            </Button>
+                            <Button Click="ClearAnnotation_Click"
+                                Width="40" Height="36" Padding="0" CornerRadius="18"
+                                ToolTipService.ToolTip="清空批注">
+                                <FontIcon Glyph="&#xE74D;" FontSize="14"/>
+                            </Button>
+                            <Button Click="ExitAnnotation_Click" Content="退出批注" Height="36" CornerRadius="18"/>
+                        </StackPanel>
+                    </Border>
+                </StackPanel>
             <!-- 连拍顶部提示（不在预览容器内，不会随缩放变形） -->
             <Border x:Name="BurstHintBar"
                     HorizontalAlignment="Center"
@@ -614,6 +482,111 @@
             </Border>
             </Grid>
 
+            <StackPanel x:Name="ToolBar" Grid.Row="1" Grid.Column="1"
+                        Margin="12" Spacing="10"
+                        HorizontalAlignment="Left" VerticalAlignment="Center">
+                <Border Style="{StaticResource CapsuleSurfaceStyle}">
+                    <StackPanel x:Name="CaptureToolGroup" Spacing="2">
+                        <Button Command="{x:Bind Vm.CaptureCommand}"
+                                    Background="Transparent" BorderThickness="0"
+                                    Width="52" Height="48" Padding="0" CornerRadius="24"
+                                    ToolTipService.ToolTip="拍照（Ctrl+Alt+P）">
+                            <StackPanel Spacing="4">
+                                <FontIcon Glyph="&#xE722;" FontSize="18"/>
+                                <TextBlock Text="拍照" FontSize="12" HorizontalAlignment="Center"/>
+                            </StackPanel>
+                        </Button>
+                        <Button Click="BurstCapture_Click"
+                                    Background="Transparent" BorderThickness="0"
+                                    Width="52" Height="48" Padding="0" CornerRadius="24"
+                                    ToolTipService.ToolTip="连拍">
+                            <StackPanel Spacing="4">
+                                <FontIcon Glyph="&#xE945;" FontSize="18"/>
+                                <TextBlock Text="连拍" FontSize="12" HorizontalAlignment="Center"/>
+                            </StackPanel>
+                        </Button>
+                        <Button x:Name="RecordButton"
+                                    Click="Record_Click"
+                                    Background="Transparent" BorderThickness="0"
+                                    Width="52" Height="48" Padding="0" CornerRadius="24"
+                                    ToolTipService.ToolTip="录像">
+                            <StackPanel Spacing="4">
+                                <FontIcon x:Name="RecordIcon" Glyph="&#xE714;" FontSize="18"/>
+                                <TextBlock x:Name="RecordLabel" Text="录像" FontSize="12" HorizontalAlignment="Center"/>
+                            </StackPanel>
+                        </Button>
+                    </StackPanel>
+                </Border>
+                <Border Style="{StaticResource CapsuleSurfaceStyle}">
+                    <StackPanel x:Name="MarkupToolGroup" Spacing="2">
+                        <ToggleButton IsChecked="{x:Bind Vm.IsComparing, Mode=TwoWay}"
+                                          ToolTipService.ToolTip="对比"
+                                          Background="Transparent" BorderThickness="0"
+                                          Width="52" Height="48" Padding="0" CornerRadius="24">
+                            <StackPanel Spacing="4">
+                                <FontIcon Glyph="&#xE8A9;" FontSize="18"/>
+                                <TextBlock Text="对比" FontSize="12" HorizontalAlignment="Center"/>
+                            </StackPanel>
+                        </ToggleButton>
+                        <ToggleButton IsChecked="{x:Bind Vm.IsAnnotating, Mode=TwoWay}"
+                                          ToolTipService.ToolTip="批注"
+                                          Background="Transparent" BorderThickness="0"
+                                          Width="52" Height="48" Padding="0" CornerRadius="24">
+                            <StackPanel Spacing="4">
+                                <FontIcon Glyph="&#xE70F;" FontSize="18"/>
+                                <TextBlock Text="批注" FontSize="12" HorizontalAlignment="Center"/>
+                            </StackPanel>
+                        </ToggleButton>
+                    </StackPanel>
+                </Border>
+                <Border Style="{StaticResource CapsuleSurfaceStyle}">
+                    <StackPanel x:Name="UtilityToolGroup" Spacing="2">
+                        <Button
+                                    Background="Transparent" BorderThickness="0"
+                                    Width="52" Height="48" Padding="0" CornerRadius="24"
+                                    ToolTipService.ToolTip="更多功能">
+                            <StackPanel Spacing="4">
+                                <FontIcon Glyph="&#xE712;" FontSize="18"/>
+                                <TextBlock Text="更多" FontSize="12" HorizontalAlignment="Center"/>
+                            </StackPanel>
+                            <Button.Flyout>
+                                <MenuFlyout x:Name="MoreMenu">
+                                    <MenuFlyoutItem Text="OCR 文字识别" Click="Ocr_Click">
+                                        <MenuFlyoutItem.Icon>
+                                            <FontIcon Glyph="&#xE8A5;"/>
+                                        </MenuFlyoutItem.Icon>
+                                    </MenuFlyoutItem>
+                                    <MenuFlyoutItem Text="旋转 90°" Click="Rotate_Click">
+                                        <MenuFlyoutItem.Icon>
+                                            <FontIcon Glyph="&#xE7AD;"/>
+                                        </MenuFlyoutItem.Icon>
+                                    </MenuFlyoutItem>
+                                    <MenuFlyoutItem Text="扫描（自动裁边）" Click="Scan_Click">
+                                        <MenuFlyoutItem.Icon>
+                                            <FontIcon Glyph="&#xE8FE;"/>
+                                        </MenuFlyoutItem.Icon>
+                                    </MenuFlyoutItem>
+                                    <MenuFlyoutSeparator/>
+                                    <MenuFlyoutItem x:Name="FreezeMenuItem" Text="冻结画面" Click="Freeze_Click"/>
+                                    <MenuFlyoutItem Text="退出视频展台" Click="ExitApp_Click"/>
+                                </MenuFlyout>
+                            </Button.Flyout>
+                        </Button>
+                        <Button x:Name="SettingsButton"
+                                Click="OpenSettings_Click"
+                                Background="Transparent" BorderThickness="0"
+                                HorizontalAlignment="Center"
+                                Width="52" Height="48" Padding="0"
+                                CornerRadius="24"
+                                ToolTipService.ToolTip="设置">
+                            <StackPanel Spacing="4" HorizontalAlignment="Center">
+                                <FontIcon Glyph="&#xE713;" FontSize="18"/>
+                                <TextBlock Text="设置" FontSize="12" HorizontalAlignment="Center"/>
+                            </StackPanel>
+                        </Button>
+                    </StackPanel>
+                </Border>
+            </StackPanel>
             <!-- ③-C 右侧素材栏 -->
             <Border x:Name="RightPanel"
                     Grid.Row="1"
@@ -1010,11 +983,6 @@
                         <Slider Header="橡皮擦大小"
                                 Minimum="6" Maximum="60" StepFrequency="1"
                                 Value="{x:Bind Vm.Settings.EraserThickness, Mode=TwoWay}"/>
-
-                        <TextBlock Text="橡皮擦为局部擦除"
-                                   FontSize="11"
-                                   TextWrapping="Wrap"
-                                   Foreground="{ThemeResource TextFillColorTertiaryBrush}"/>
                     </StackPanel>
 
                     <!-- ══════════ 界面 ══════════ -->

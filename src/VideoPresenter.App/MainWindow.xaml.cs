@@ -542,31 +542,48 @@ public sealed partial class MainWindow : Window
     /// 笔迹的清除只有两条途径：用户用橡皮擦擦、或退出软件。
     /// </para>
     /// </summary>
+    private Storyboard? _annotationToolbarAnimation;
+    private bool _annotationToolbarOpen;
+
+    private void SetAnnotationToolbarVisible(bool visible)
+    {
+        _annotationToolbarOpen = visible;
+        if (!visible && AnnotationToolbar.Visibility == Visibility.Collapsed) return;
+        double from = AnnotationToolbar.Opacity;
+        _annotationToolbarAnimation?.Stop();
+        AnnotationToolbar.Opacity = visible ? 1 : 0;
+        AnnotationToolbar.IsHitTestVisible = visible;
+        if (!new Windows.UI.ViewManagement.UISettings().AnimationsEnabled)
+        {
+            AnnotationToolbar.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
+            return;
+        }
+        if (visible && AnnotationToolbar.Visibility != Visibility.Visible) from = 0;
+        AnnotationToolbar.Visibility = Visibility.Visible;
+        var storyboard = new Storyboard();
+        var fade = new DoubleAnimation
+        {
+            From = from, To = visible ? 1 : 0,
+            Duration = new Duration(TimeSpan.FromMilliseconds(visible ? 180 : 120)),
+            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
+        };
+        Storyboard.SetTarget(fade, AnnotationToolbar);
+        Storyboard.SetTargetProperty(fade, "Opacity");
+        storyboard.Children.Add(fade);
+        storyboard.Completed += (_, _) =>
+        {
+            if (!_annotationToolbarOpen) AnnotationToolbar.Visibility = Visibility.Collapsed;
+        };
+        _annotationToolbarAnimation = storyboard;
+        storyboard.Begin();
+    }
+
     private void SetAnnotationMode(bool on)
     {
         AnnotationCanvas.Visibility = Visibility.Visible;
         AnnotationCanvas.IsHitTestVisible = on;
 
-        if (on)
-        {
-            AnnotationToolbar.Visibility = Visibility.Visible;
-            AnnotationToolbar.Opacity = 0;
-            var sb = new Storyboard();
-            var fade = new DoubleAnimation
-            {
-                To = 1,
-                Duration = new Duration(TimeSpan.FromMilliseconds(180)),
-                EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
-            };
-            Storyboard.SetTarget(fade, AnnotationToolbar);
-            Storyboard.SetTargetProperty(fade, "Opacity");
-            sb.Children.Add(fade);
-            sb.Begin();
-        }
-        else
-        {
-            AnnotationToolbar.Visibility = Visibility.Collapsed;
-        }
+        SetAnnotationToolbarVisible(on);
 
         // 批注开启时把手势交给批注层：ManipulationMode=None 后，
         // 预览容器的捏合/拖动不再抢事件，画笔可以连续画不被"缩放"打断。
@@ -585,7 +602,7 @@ public sealed partial class MainWindow : Window
         var pt = e.GetCurrentPoint(AnnotationCanvas);
         _activePointerId = pt.PointerId;
 
-        // ── 橡皮擦：擦掉笔画所经过的那一段（不是整笔）──
+        // ── 橡皮擦：擦除笔画经过的局部区域──
         if (_eraserMode)
         {
             // 捕获指针，这样拖到画布之外也能持续收到 Moved
@@ -1430,203 +1447,90 @@ public sealed partial class MainWindow : Window
         SettingsOverlay.Visibility = Visibility.Collapsed;
     }
 
-    /// <summary>
-    /// 按设置把工具栏停靠到 上 / 下 / 左 / 右。
-    ///
-    /// <para><b>实现思路</b></para>
-    /// <para>
-    /// 工具栏、预览区、素材栏都住在同一个网格里（4 列 × 3 行），
-    /// 换位置只需改 Grid.SetRow / SetColumn 与行列尺寸 ——
-    /// 未使用的行列宽/高置 0，所以工具栏只会出现在一个位置。
-    /// 这样不必为"工具栏换边"去搬动整棵 XAML 树。
-    /// </para>
-    /// <para>
-    /// 停靠到上/下时，工具栏内部改为横向排列（竖条横过来就是横条）。
-    /// 素材栏始终固定在右侧，不受影响。
-    /// </para>
-    /// </summary>
+    /// <summary>独立工具胶囊浮在预览上，支持上、下、左、右停靠。</summary>
     private void ApplyToolbarPosition()
     {
-        if (ToolBar is null || PreviewContainer is null || RightPanel is null) return;
+        if (ToolBar is null || PreviewViewport is null || RightPanel is null) return;
 
-        var cols = ContentArea.ColumnDefinitions;
-        var rows = ContentArea.RowDefinitions;
-
-        // ── ① 先复位成"左侧竖排"形态 ──
-        cols[0].Width = new GridLength(84);
-        cols[2].Width = new GridLength(0);
-        rows[0].Height = new GridLength(0);
-        rows[2].Height = new GridLength(0);
-
-        ToolBarStack.Orientation = Orientation.Vertical;
-        ToolBarStack.Padding = new Thickness(6, 12, 6, 12);
-        ToolBarStack.HorizontalAlignment = HorizontalAlignment.Stretch;
-
+        // Toolbars overlay the viewport; no empty opaque rail under the acrylic.
+        ToolColLeft.Width = new GridLength(0);
+        ToolColRight.Width = new GridLength(0);
+        ToolRowTop.Height = new GridLength(0);
+        ToolRowBottom.Height = new GridLength(0);
         Grid.SetRow(ToolBar, 1);
-        Grid.SetColumn(ToolBar, 0);
-        Grid.SetRowSpan(ToolBar, 1);
-        Grid.SetColumnSpan(ToolBar, 1);
-
-        Grid.SetRow(PreviewContainer, 1);
-        Grid.SetColumn(PreviewContainer, 1);
-
+        Grid.SetColumn(ToolBar, 1);
+        Grid.SetRow(PreviewViewport, 1);
+        Grid.SetColumn(PreviewViewport, 1);
         Grid.SetRow(RightPanel, 1);
         Grid.SetColumn(RightPanel, 3);
 
-        // ── ② 按设置调整 ──
-        switch (Vm.Settings.ToolbarPosition)
+        bool horizontal = Vm.Settings.ToolbarPosition is "Top" or "Bottom";
+        ToolBar.Orientation = horizontal ? Orientation.Horizontal : Orientation.Vertical;
+        ToolBar.HorizontalAlignment = Vm.Settings.ToolbarPosition switch
         {
-            case "Right":
-            {
-                cols[0].Width = new GridLength(0);
-                cols[2].Width = new GridLength(84);
-                Grid.SetColumn(ToolBar, 2);
-                break;
-            }
-
-            case "Top":
-            case "Bottom":
-            {
-                bool top = Vm.Settings.ToolbarPosition == "Top";
-
-                // 横条：竖列让位，改由行来承载
-                cols[0].Width = new GridLength(0);
-                cols[2].Width = new GridLength(0);
-
-                if (top) rows[0].Height = GridLength.Auto;
-                else rows[2].Height = GridLength.Auto;
-
-                Grid.SetRow(ToolBar, top ? 0 : 2);
-                Grid.SetColumn(ToolBar, 0);
-                // 横条跨"预览区 + 工具列"，但不侵入素材栏
-                Grid.SetColumnSpan(ToolBar, 2);
-
-                // 横过来：内部改横向排列并居中
-                ToolBarStack.Orientation = Orientation.Horizontal;
-                ToolBarStack.Padding = new Thickness(12, 6, 12, 6);
-                ToolBarStack.HorizontalAlignment = HorizontalAlignment.Center;
-                ToolBarStack.VerticalAlignment = VerticalAlignment.Center;
-
-                // ★ 滚动方向必须跟着转。
-                //
-                // ScrollViewer 的方向是写死在 XAML 里的（竖排时只允许上下滚），
-                // 横排后若不改，按钮会在一行里向右不断溢出而【没有横向滚动条】，
-                // 超出部分直接不可达 —— 等于把 1366×768 上的死锁换了个方向重演。
-                // 另外居中的 HorizontalAlignment 会让内容超出后从两端被裁，
-                // 所以横排时改为按需拉伸。
-                ToolBarScroll.VerticalScrollBarVisibility = ScrollBarVisibility.Disabled;
-                ToolBarScroll.VerticalScrollMode = ScrollMode.Disabled;
-                ToolBarScroll.HorizontalScrollBarVisibility = ScrollBarVisibility.Auto;
-                ToolBarScroll.HorizontalScrollMode = ScrollMode.Auto;
-                ToolBarStack.HorizontalAlignment = HorizontalAlignment.Left;
-
-                // 竖排时的按钮是 64×58 的大方块（竖条里正合适），
-                // 横过来后必须瘦身，否则一排方块会非常突兀。
-                SetToolButtonLayout(compact: true);
-                break;
-            }
-        }
-
-        // 竖排恢复原尺寸
-        if (Vm.Settings.ToolbarPosition is "Left" or "Right")
+            "Right" => HorizontalAlignment.Right,
+            "Top" or "Bottom" => HorizontalAlignment.Center,
+            _ => HorizontalAlignment.Left,
+        };
+        ToolBar.VerticalAlignment = Vm.Settings.ToolbarPosition switch
         {
-            SetToolButtonLayout(compact: false);
-
-            // 从横排切回竖排时，滚动方向必须复位成纵向，
-            // 否则滚轮/拖动会去滚一个根本不存在的横向条。
-            ToolBarScroll.HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled;
-            ToolBarScroll.HorizontalScrollMode = ScrollMode.Disabled;
-            ToolBarScroll.VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
-            ToolBarScroll.VerticalScrollMode = ScrollMode.Auto;
-            ToolBarStack.HorizontalAlignment = HorizontalAlignment.Stretch;
-            ToolBarStack.VerticalAlignment = VerticalAlignment.Top;
-            ToolBarStack.Padding = new Thickness(6, 12, 6, 12);
+            "Top" => VerticalAlignment.Top,
+            "Bottom" => VerticalAlignment.Bottom,
+            _ => VerticalAlignment.Center,
+        };
+        foreach (var group in new[] { CaptureToolGroup, MarkupToolGroup, UtilityToolGroup })
+        {
+            group.Orientation = ToolBar.Orientation;
+            foreach (var button in group.Children.OfType<ButtonBase>())
+                ApplyToolButtonSize(button, horizontal);
         }
+        AnnotationToolbar.Margin = new Thickness(0, 0, 0,
+            Vm.Settings.ToolbarPosition == "Bottom" ? 88 : 24);
+        BurstHintBar.Margin = new Thickness(0,
+            Vm.Settings.ToolbarPosition == "Top" ? 88 : 16, 0, 0);
+        AnimateToolGroups();
     }
 
-    /// <summary>
-    /// 切换工具按钮的紧凑布局。
-    /// <para>
-    /// compact=false：竖排用 64×58 方块，图标在上、文字在下；
-    /// compact=true ：横排用自适应宽度 + 图标在左、文字在右，一眼就是一条工具栏。
-    /// </para>
-    /// </summary>
-    private void SetToolButtonLayout(bool compact)
+    private Storyboard? _toolGroupAnimation;
+
+    private void AnimateToolGroups()
     {
-        foreach (var child in ToolBarStack.Children)
+        _toolGroupAnimation?.Stop();
+        foreach (var surface in ToolBar.Children.OfType<Border>()) surface.Opacity = 1;
+        if (!new Windows.UI.ViewManagement.UISettings().AnimationsEnabled) return;
+        var storyboard = new Storyboard();
+        int index = 0;
+        foreach (var surface in ToolBar.Children.OfType<Border>())
         {
-            switch (child)
+            surface.Opacity = 0;
+            var fade = new DoubleAnimation
             {
-                // ★ 两种按钮都要处理，不能只判 Button。
-            //   工具栏里混着 Button（拍照、旋转…）和 ToggleButton（镜像、冻结、
-            //   黑屏、聚光）。若只匹配 Button，ToggleButton 在横排时不会瘦身，
-            //   会保持 64×58 的大方块卡在一条 40px 高的横条里，直接溢出。
-            //   两者共同基类是 ButtonBase，尺寸与 Padding 在那儿就能统一设。
-                case Button btn:
-                {
-                    ApplyToolButtonSize(btn, compact);
-                    break;
-                }
-                case ToggleButton tbtn:
-                {
-                    ApplyToolButtonSize(tbtn, compact);
-                    break;
-                }
-
-                case Border sep:
-                {
-                    // 分隔条：竖排是横线（Width=40/Height=1），横排要转成竖线
-                    if (compact)
-                    {
-                        sep.Width = 1;
-                        sep.Height = 22;
-                        sep.Margin = new Thickness(6, 0, 6, 0);
-                    }
-                    else
-                    {
-                        sep.Width = 40;
-                        sep.Height = 1;
-                        sep.Margin = new Thickness(0, 6, 0, 6);
-                    }
-                    break;
-                }
-            }
+                From = 0, To = 1,
+                BeginTime = TimeSpan.FromMilliseconds(index++ * 35),
+                Duration = new Duration(TimeSpan.FromMilliseconds(160)),
+                EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
+            };
+            Storyboard.SetTarget(fade, surface);
+            Storyboard.SetTargetProperty(fade, "Opacity");
+            storyboard.Children.Add(fade);
         }
+        storyboard.Begin();
     }
 
-    /// <summary>
-    /// 按排布方向设置单个工具按钮的尺寸与内容朝向。
-    /// <para>
-    /// compact=false：竖排，64×58 方块，图标在上、文字在下；
-    /// compact=true ：横排，自适应宽 × 40 高，图标在左、文字在右。
-    /// 40 高不是随手取的：微软触摸目标下限是 40×40。
-    /// </para>
-    /// </summary>
-    private static void ApplyToolButtonSize(ButtonBase btn, bool compact)
+    private static void ApplyToolButtonSize(ButtonBase button, bool horizontal)
     {
-        if (compact)
+        button.Width = horizontal ? 60 : 52;
+        button.Height = 48;
+        button.MinWidth = 0;
+        button.Padding = new Thickness(0);
+        button.CornerRadius = new CornerRadius(24);
+        if (button.Content is StackPanel content)
         {
-            btn.Width = double.NaN;      // 自适应
-            btn.Height = 40;
-            btn.MinWidth = 0;
-            btn.Padding = new Thickness(10, 0, 10, 0);
-        }
-        else
-        {
-            btn.Width = 64;
-            btn.Height = 58;
-            btn.Padding = new Thickness(0);
-        }
-
-        // 按钮内容是一个 StackPanel（图标 + 文字）：横排时改成水平
-        if (btn.Content is StackPanel sp)
-        {
-            sp.Orientation = compact ? Orientation.Horizontal : Orientation.Vertical;
-            sp.Spacing = compact ? 8 : 4;
-            sp.HorizontalAlignment = HorizontalAlignment.Center;
+            content.Orientation = Orientation.Vertical;
+            content.Spacing = 3;
+            content.HorizontalAlignment = HorizontalAlignment.Center;
         }
     }
-
     /// <summary>工具栏位置下拉。</summary>
     private void ToolbarPos_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
