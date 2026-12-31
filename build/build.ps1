@@ -866,7 +866,7 @@ if ($doExe) {
         $end = [Math]::Min($s + $chunkSize - 1, $lines.Count - 1)
         $chunk = ($lines[$s..$end] -join ' / ')
         Write-Host ('::error::[ISCC#{0}] {1}' -f $n, $chunk)
-        if ($n -ge 6) { break }
+        if ($n -ge 40) { break }
     }
         throw "EXE 打包失败（ISCC exit code = $isccExit）。"
     }
