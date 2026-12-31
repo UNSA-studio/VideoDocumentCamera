@@ -1222,25 +1222,37 @@ public sealed partial class MainWindow : Window
 
     // ══════════════════════ 旋转 ══════════════════════
 
-    /// <summary>顺时针旋转 90°（0° → 90° → 180° → 270° 循环）。</summary>
+
     private void Scan_Click(object sender, RoutedEventArgs e)
     {
         if (Vm.ScanCommand.CanExecute(null)) Vm.ScanCommand.Execute(null);
     }
 
-    private void Rotate_Click(object sender, RoutedEventArgs e)
+    private void AdvancedOcr_Click(object sender, RoutedEventArgs e)
     {
-        _rotationAngle = (_rotationAngle + 90) % 360;
+        MoreMenu.Hide();
+        Ocr_Click(sender, e);
+    }
+
+    private void AdvancedScan_Click(object sender, RoutedEventArgs e)
+    {
+        MoreMenu.Hide();
+        Scan_Click(sender, e);
+    }
+
+    private void RotateLeft_Click(object sender, RoutedEventArgs e) => RotatePreview(-90);
+
+    private void RotateRight_Click(object sender, RoutedEventArgs e) => RotatePreview(90);
+
+    private void RotatePreview(double delta)
+    {
+        _rotationAngle = ((_rotationAngle + delta) % 360 + 360) % 360;
         PreviewRotate.Angle = _rotationAngle;
-
-        // 90°/270° 时需要交换画面布局尺寸，否则会留白
         UpdateRotationLayout();
-
         Vm.SetStatus(_rotationAngle == 0
             ? "画面方向：正常"
             : $"画面方向：已旋转 {_rotationAngle:0}°");
     }
-
     /// <summary>
     /// 把 ToggleButton 的选中态与真实状态对齐。
     ///
@@ -1517,10 +1529,19 @@ public sealed partial class MainWindow : Window
         storyboard.Begin();
     }
 
-    private static void ApplyToolButtonSize(ButtonBase button, bool horizontal)
+    private void PreviewViewport_SizeChanged(object sender, SizeChangedEventArgs e)
     {
-        button.Width = horizontal ? 60 : 52;
-        button.Height = 48;
+        if (ToolBar is null || CaptureToolGroup is null || MarkupToolGroup is null || UtilityToolGroup is null) return;
+        bool horizontal = ToolBar.Orientation == Orientation.Horizontal;
+        foreach (var group in new[] { CaptureToolGroup, MarkupToolGroup, UtilityToolGroup })
+            foreach (var button in group.Children.OfType<ButtonBase>())
+                ApplyToolButtonSize(button, horizontal);
+    }
+
+    private void ApplyToolButtonSize(ButtonBase button, bool horizontal)
+    {
+        button.Width = horizontal && PreviewViewport.ActualWidth >= 640 ? 60 : 52;
+        button.Height = !horizontal && PreviewViewport.ActualHeight is > 0 and < 540 ? 40 : 48;
         button.MinWidth = 0;
         button.Padding = new Thickness(0);
         button.CornerRadius = new CornerRadius(24);

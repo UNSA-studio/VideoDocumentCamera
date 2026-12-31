@@ -370,6 +370,13 @@ body[data-theme="dark"]{background:linear-gradient(135deg,#15181c,#06070a)}
   .compare>div:first-child{border-right:0;border-bottom:1px solid rgba(255,255,255,.27)}
   .sb-right span.hideable{display:none}
 }
+
+.rotation-popover{position:fixed;inset:auto;margin:0;width:232px;padding:12px;border:1px solid var(--divider);border-radius:20px;background:color-mix(in srgb,var(--layer-bg) 72%,transparent);color:var(--text);backdrop-filter:blur(24px);box-shadow:0 8px 28px rgba(0,0,0,.16)}
+.rotation-popover h3{margin:0 4px 12px;font-size:14px;font-weight:600}
+.rotation-actions{display:flex;gap:8px}
+.rotation-actions button{flex:1;min-height:64px;border-radius:14px;border:1px solid var(--divider);background:var(--ctrl-fill);color:inherit;cursor:pointer;font:inherit}
+.rotation-actions button:hover{background:var(--ctrl-hover)}
+.rotation-actions span{display:block;font-size:22px;margin-bottom:5px}
 </style>
 </head>
 <body data-theme="light">
@@ -456,7 +463,7 @@ body[data-theme="dark"]{background:linear-gradient(135deg,#15181c,#06070a)}
         <svg viewBox="0 0 16 16"><rect x="2" y="2.5" width="12" height="11" rx="1.2"/><path d="M5 6h6M5 8.5h6M5 11h3.5"/></svg>
         OCR
       </button>
-      <button class="tool" id="tRot">
+      <button class="tool" id="tRot" popovertarget="rotationPopover" title="旋转">
         <svg viewBox="0 0 16 16"><path d="M13 8a5 5 0 1 1-1.5-3.5"/><path d="M13 2.5V6h-3.5"/></svg>
         旋转
       </button>
@@ -688,12 +695,44 @@ body[data-theme="dark"]{background:linear-gradient(135deg,#15181c,#06070a)}
   布局 / 配色按 WinUI 实际数值复刻 · 点右下「跟随系统」可切深浅色
 </div>
 
+<div class="rotation-popover" id="rotationPopover" popover="auto" aria-label="旋转">
+  <h3>旋转</h3>
+  <div class="rotation-actions">
+    <button id="rotateLeft" type="button"><span aria-hidden="true">↶</span>左转 90°</button>
+    <button id="rotateRight" type="button"><span aria-hidden="true">↷</span>右转 90°</button>
+  </div>
+</div>
 <script>
 /* ══════════════════════════════════════════════════════════════════════════
    交互（只为演示，不影响真实程序）
    ══════════════════════════════════════════════════════════════════════════ */
 
 const $ = id => document.getElementById(id);
+// Rotation is a light-dismiss popover: action buttons deliberately do not close it.
+let previewAngle = 0;
+const rotationPopover = $('rotationPopover');
+function positionRotationPopover(){
+  const r=$('tRot').getBoundingClientRect();
+  const left=r.right+10+232 <= innerWidth-12 ? r.right+10 : r.left-242;
+  rotationPopover.style.left=Math.max(12,Math.min(left,innerWidth-244))+'px';
+  rotationPopover.style.top=Math.max(12,Math.min(r.top,innerHeight-148))+'px';
+}
+rotationPopover.addEventListener('beforetoggle',e=>{if(e.newState==='open')positionRotationPopover();});
+window.addEventListener('resize',()=>{if(rotationPopover.matches(':popover-open'))positionRotationPopover();});
+function rotatePreviewBy(delta){
+  previewAngle=((previewAngle+delta)%360+360)%360;
+  const target=document.querySelector('.fakevideo .scene');
+  if(target){
+    const viewport=$('preview');
+    const w=viewport.clientWidth,h=viewport.clientHeight;
+    const scale=previewAngle%180!==0 && w>0 && h>0 ? Math.min(w/h,h/w) : 1;
+    target.style.transform='rotate('+previewAngle+'deg) scale('+scale+')';
+  }
+  flash('画面方向：'+previewAngle+'°');
+}
+$('rotateLeft').onclick=()=>rotatePreviewBy(-90);
+$('rotateRight').onclick=()=>rotatePreviewBy(90);
+
 
 // 说明：原先这里渲染过一份只读的「功能状态」清单。
 // 真实程序里已经把它删掉了（用户明确反感"纯摆"的只读展示），

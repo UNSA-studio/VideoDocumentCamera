@@ -20,7 +20,7 @@ def check(condition, label):
 bar = named['ToolBar']
 check(bar.tag == f'{{{NS}}}StackPanel' and len(bar) == 3, 'three separate tool surfaces, no enclosing background')
 check(all(e.tag == f'{{{NS}}}Border' and e.get('Style') == '{StaticResource CapsuleSurfaceStyle}' for e in bar), 'each group owns its material surface')
-check([len(named[name]) for name in ('CaptureToolGroup', 'MarkupToolGroup', 'UtilityToolGroup')] == [3, 2, 2], 'capture / markup / utilities keep their actions')
+check([len(named[name]) for name in ('CaptureToolGroup', 'MarkupToolGroup', 'UtilityToolGroup')] == [3, 3, 3], 'capture / markup / utilities keep their actions')
 check(not any(e.tag == f'{{{NS}}}ScrollViewer' for e in bar.iter()), 'no toolbar scroll container')
 check(parents[bar] is parents[named['PreviewViewport']], 'tool capsules overlay the same viewport grid')
 check(list(parents[bar]).index(bar) > list(parents[bar]).index(named['PreviewViewport']), 'preview is behind the acrylic')
@@ -40,3 +40,20 @@ brushes = [e for e in tree.iter() if e.tag == f'{{{NS}}}AcrylicBrush']
 check(len(brushes) == 2 and all(0 < float(e.get('TintOpacity')) < 1 for e in brushes), 'light and dark translucent acrylic brushes')
 check('AnimationsEnabled' in code and '_annotationToolbarAnimation?.Stop()' in code, 'animations respect system preference and interrupt safely')
 print('Toolbar structural checks complete. Native rendering still requires Windows.')
+
+advanced = named['MoreMenu']
+rotation = named['RotationFlyout']
+check(named['RotateButton'] in list(named['MarkupToolGroup']), 'rotation is a standalone toolbar action')
+check(named['ExitButton'] in list(named['UtilityToolGroup']), 'exit is a standalone toolbar action')
+check(rotation.tag == f'{{{NS}}}Flyout', 'rotation uses a persistent content flyout, not an auto-closing menu')
+check({e.get('Click') for e in rotation.iter() if e.get('Click')} == {'RotateLeft_Click', 'RotateRight_Click'}, 'rotation popup exposes left and right only')
+check('高级功能' not in source and len(advanced[0]) == 2, 'more popup contains actions without classification headings')
+check({e.get('Click') for e in advanced.iter() if e.get('Click')} == {'AdvancedOcr_Click', 'AdvancedScan_Click'}, 'advanced popup contains OCR and scan, not exit, rotate or freeze')
+start = code.index('    private void RotateLeft_Click')
+end = code.index('    /// <summary>', start)
+rotation_code = code[start:end]
+check('RotatePreview(-90)' in rotation_code and 'RotatePreview(90)' in rotation_code, 'left and right route to opposite quarter turns')
+check('((_rotationAngle + delta) % 360 + 360) % 360' in rotation_code, 'rotation normalizes negative and positive angles')
+check('Hide(' not in rotation_code and 'Close(' not in rotation_code and 'Timer' not in rotation_code, 'rotation does not dismiss or time out its popup')
+check('UpdateRotationLayout();' in rotation_code, 'rotation preserves viewport fitting')
+check('PreviewViewport_SizeChanged' in code and 'PreviewViewport.ActualHeight' in code, 'extra buttons adapt to short viewports without restoring scrolling')

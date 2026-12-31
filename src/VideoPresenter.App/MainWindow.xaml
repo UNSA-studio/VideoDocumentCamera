@@ -41,6 +41,13 @@
                         <SolidColorBrush x:Key="ToolCapsuleBrush" Color="{ThemeResource SystemColorWindowColor}"/>
                     </ResourceDictionary>
                 </ResourceDictionary.ThemeDictionaries>
+                <Style x:Key="ToolFlyoutPresenterStyle" TargetType="FlyoutPresenter">
+                    <Setter Property="Background" Value="{ThemeResource ToolCapsuleBrush}"/>
+                    <Setter Property="BorderBrush" Value="{ThemeResource SurfaceStrokeColorDefaultBrush}"/>
+                    <Setter Property="BorderThickness" Value="1"/>
+                    <Setter Property="CornerRadius" Value="20"/>
+                    <Setter Property="Padding" Value="12"/>
+                </Style>
                 <Style x:Key="CapsuleSurfaceStyle" TargetType="Border">
                     <Setter Property="Background" Value="{ThemeResource ToolCapsuleBrush}"/>
                     <Setter Property="BorderBrush" Value="{ThemeResource SurfaceStrokeColorDefaultBrush}"/>
@@ -222,7 +229,7 @@
 
             <!-- ③-A 竖排 / 横排工具条（停靠位置由设置决定） -->
             <!-- ③-B 中央实时画面 -->
-            <Grid x:Name="PreviewViewport" Grid.Row="1" Grid.Column="1">
+            <Grid x:Name="PreviewViewport" Grid.Row="1" Grid.Column="1" SizeChanged="PreviewViewport_SizeChanged">
             <Grid x:Name="PreviewContainer" Background="Black"
               ManipulationMode="Scale,TranslateX,TranslateY"
               ManipulationStarted="Preview_ManipulationStarted"
@@ -537,6 +544,44 @@
                                 <TextBlock Text="批注" FontSize="12" HorizontalAlignment="Center"/>
                             </StackPanel>
                         </ToggleButton>
+                        <Button x:Name="RotateButton" Width="52" Height="48" Padding="0"
+                                Background="Transparent" BorderThickness="0" CornerRadius="24"
+                                ToolTipService.ToolTip="旋转">
+                            <StackPanel Spacing="4">
+                                <FontIcon Glyph="&#xE7AD;" FontSize="18"/>
+                                <TextBlock Text="旋转" FontSize="12" HorizontalAlignment="Center"/>
+                            </StackPanel>
+                            <Button.Flyout>
+                                <Flyout x:Name="RotationFlyout" Placement="Right"
+                                        FlyoutPresenterStyle="{StaticResource ToolFlyoutPresenterStyle}">
+                                    <StackPanel Spacing="12">
+                                        <TextBlock Text="旋转" FontWeight="SemiBold" Margin="4,0,4,0"/>
+                                        <StackPanel Orientation="Horizontal" Spacing="8">
+                                            <Button x:Name="RotateLeftButton" Click="RotateLeft_Click"
+                                                    Width="96" Height="64" CornerRadius="14"
+                                                    ToolTipService.ToolTip="向左旋转 90°">
+                                                <StackPanel Spacing="6" HorizontalAlignment="Center">
+                                                    <FontIcon Glyph="&#xE7AD;" FontSize="20">
+                                                        <FontIcon.RenderTransform>
+                                                            <ScaleTransform ScaleX="-1" CenterX="10"/>
+                                                        </FontIcon.RenderTransform>
+                                                    </FontIcon>
+                                                    <TextBlock Text="左转 90°" FontSize="13"/>
+                                                </StackPanel>
+                                            </Button>
+                                            <Button x:Name="RotateRightButton" Click="RotateRight_Click"
+                                                    Width="96" Height="64" CornerRadius="14"
+                                                    ToolTipService.ToolTip="向右旋转 90°">
+                                                <StackPanel Spacing="6" HorizontalAlignment="Center">
+                                                    <FontIcon Glyph="&#xE7AD;" FontSize="20"/>
+                                                    <TextBlock Text="右转 90°" FontSize="13"/>
+                                                </StackPanel>
+                                            </Button>
+                                        </StackPanel>
+                                    </StackPanel>
+                                </Flyout>
+                            </Button.Flyout>
+                        </Button>
                     </StackPanel>
                 </Border>
                 <Border Style="{StaticResource CapsuleSurfaceStyle}">
@@ -544,32 +589,33 @@
                         <Button
                                     Background="Transparent" BorderThickness="0"
                                     Width="52" Height="48" Padding="0" CornerRadius="24"
-                                    ToolTipService.ToolTip="更多功能">
+                                    ToolTipService.ToolTip="更多">
                             <StackPanel Spacing="4">
                                 <FontIcon Glyph="&#xE712;" FontSize="18"/>
                                 <TextBlock Text="更多" FontSize="12" HorizontalAlignment="Center"/>
                             </StackPanel>
                             <Button.Flyout>
-                                <MenuFlyout x:Name="MoreMenu">
-                                    <MenuFlyoutItem Text="OCR 文字识别" Click="Ocr_Click">
-                                        <MenuFlyoutItem.Icon>
-                                            <FontIcon Glyph="&#xE8A5;"/>
-                                        </MenuFlyoutItem.Icon>
-                                    </MenuFlyoutItem>
-                                    <MenuFlyoutItem Text="旋转 90°" Click="Rotate_Click">
-                                        <MenuFlyoutItem.Icon>
-                                            <FontIcon Glyph="&#xE7AD;"/>
-                                        </MenuFlyoutItem.Icon>
-                                    </MenuFlyoutItem>
-                                    <MenuFlyoutItem Text="扫描（自动裁边）" Click="Scan_Click">
-                                        <MenuFlyoutItem.Icon>
-                                            <FontIcon Glyph="&#xE8FE;"/>
-                                        </MenuFlyoutItem.Icon>
-                                    </MenuFlyoutItem>
-                                    <MenuFlyoutSeparator/>
-                                    <MenuFlyoutItem x:Name="FreezeMenuItem" Text="冻结画面" Click="Freeze_Click"/>
-                                    <MenuFlyoutItem Text="退出视频展台" Click="ExitApp_Click"/>
-                                </MenuFlyout>
+                                <Flyout x:Name="MoreMenu" Placement="Right"
+                                        FlyoutPresenterStyle="{StaticResource ToolFlyoutPresenterStyle}">
+                                    <StackPanel MinWidth="192" Spacing="4">
+                                        <Button Click="AdvancedOcr_Click" Height="44"
+                                                HorizontalAlignment="Stretch" HorizontalContentAlignment="Left"
+                                                Background="Transparent" BorderThickness="0" CornerRadius="12">
+                                            <StackPanel Orientation="Horizontal" Spacing="10">
+                                                <FontIcon Glyph="&#xE8A5;" FontSize="18"/>
+                                                <TextBlock Text="OCR 文字识别"/>
+                                            </StackPanel>
+                                        </Button>
+                                        <Button Click="AdvancedScan_Click" Height="44"
+                                                HorizontalAlignment="Stretch" HorizontalContentAlignment="Left"
+                                                Background="Transparent" BorderThickness="0" CornerRadius="12">
+                                            <StackPanel Orientation="Horizontal" Spacing="10">
+                                                <FontIcon Glyph="&#xE8FE;" FontSize="18"/>
+                                                <TextBlock Text="扫描（自动裁边）"/>
+                                            </StackPanel>
+                                        </Button>
+                                    </StackPanel>
+                                </Flyout>
                             </Button.Flyout>
                         </Button>
                         <Button x:Name="SettingsButton"
@@ -582,6 +628,15 @@
                             <StackPanel Spacing="4" HorizontalAlignment="Center">
                                 <FontIcon Glyph="&#xE713;" FontSize="18"/>
                                 <TextBlock Text="设置" FontSize="12" HorizontalAlignment="Center"/>
+                            </StackPanel>
+                        </Button>
+                        <Button x:Name="ExitButton" Click="ExitApp_Click"
+                                Width="52" Height="48" Padding="0" CornerRadius="24"
+                                Background="Transparent" BorderThickness="0"
+                                ToolTipService.ToolTip="退出视频展台">
+                            <StackPanel Spacing="4">
+                                <FontIcon Glyph="&#xE8BB;" FontSize="18"/>
+                                <TextBlock Text="退出" FontSize="12" HorizontalAlignment="Center"/>
                             </StackPanel>
                         </Button>
                     </StackPanel>

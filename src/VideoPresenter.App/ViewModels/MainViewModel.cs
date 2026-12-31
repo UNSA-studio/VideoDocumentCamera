@@ -335,7 +335,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         new() { Icon = "✅", Name = "设备热插拔", Detail = "命令栏「刷新」按钮重新扫描设备" },
 
         new() { Icon = "✅", Name = "批注",       Detail = "鼠标 / 触摸 / 手写笔；5 色 + 粗细可调；撤销 / 清空" },
-        new() { Icon = "✅", Name = "旋转",       Detail = "顺时针 90° 循环" },
+        new() { Icon = "✅", Name = "旋转",       Detail = "选择左转或右转，每次 90°" },
         new() { Icon = "✅", Name = "对比",       Detail = "左侧为选中素材、右侧为实时画面，并排查看" },
         new() { Icon = "✅", Name = "OCR",        Detail = "识别画面文字，结果可复制" },
         new() { Icon = "✅", Name = "录像",       Detail = "录制为 MP4（H.264，系统自带编码器），保存到「图片\\视频展台\\录像」" },
